@@ -242,3 +242,11 @@ plays it through `AVAudioEngine`.
 
 Checked in the simulator on Kick only: audio played with 4 to 8s queued and no gaps, and
 pause then play after 5s restarted at live. No Twitch stream was live to try.
+
+## New emotes and flairs
+
+Emotes are added on the site without an app update. The lists used to be fetched once at
+launch, through the shared URL cache, so an app left open for days never saw new ones
+(mrmaga and TDS, 2026-11-15). Now the emote list, its stylesheet and the flair list are
+fetched past the cache, again every 10 minutes and whenever the app comes back to the
+front. When the emote list changed, chat lines are rebuilt so new ones show.

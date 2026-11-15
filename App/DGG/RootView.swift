@@ -45,6 +45,9 @@ struct RootView: View {
 
     private let rank = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
     private let liveness = Timer.publish(every: 25, on: .main, in: .common).autoconnect()
+    /// New emotes and flairs go live on the site whenever, and the app can sit
+    /// open for days.
+    private let catalogs = Timer.publish(every: 600, on: .main, in: .common).autoconnect()
 
     var body: some View {
         GeometryReader { box in
@@ -94,10 +97,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background: vm.enteredBackground()
-            case .active:     vm.enteredForeground()
+            case .active:
+                vm.enteredForeground()
+                refreshCatalogs()
             default: break
             }
         }
+        .onReceive(catalogs) { _ in refreshCatalogs() }
         .sheet(isPresented: $showSettings) {
             SettingsView(vm: vm)
                 .presentationDetents([.large])
@@ -121,6 +127,13 @@ struct RootView: View {
     }
 
     #if DEBUG
+    private func refreshCatalogs() {
+        Task {
+            if await emotes.refresh() { vm.emotePrefixes = emotes.allPrefixes }
+            await vm.refreshFlairs()
+        }
+    }
+
     private func runTestHooks() {
         let env = ProcessInfo.processInfo.environment
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
