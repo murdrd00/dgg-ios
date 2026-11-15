@@ -126,7 +126,6 @@ struct RootView: View {
         }
     }
 
-    #if DEBUG
     private func refreshCatalogs() {
         Task {
             if await emotes.refresh() { vm.emotePrefixes = emotes.allPrefixes }
@@ -134,6 +133,7 @@ struct RootView: View {
         }
     }
 
+    #if DEBUG
     private func runTestHooks() {
         let env = ProcessInfo.processInfo.environment
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
