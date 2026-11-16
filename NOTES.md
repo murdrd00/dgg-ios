@@ -257,3 +257,12 @@ Same as dgg-tv (its NOTES.md has the details of the site's `dggApi:hosting` and
 `dggApi:streamInfo` messages): with Follow hosts on, the app switches when the mods host
 something new or one of Destiny's streams newly goes live, only while a stream is open and
 only on the change, skipping YouTube. `EmbedFeed.swift` is copied from dgg-tv for this.
+
+## Remembering buffers for a day
+
+What `LiveEdge` learns per stream (the buffer it settled on and its patience) is saved in
+UserDefaults (`liveEdgeLearned`) and kept for 24 hours, including after the stream ends
+or the app closes. Reopening Destiny the same night starts at the 5.5s it had worked up
+to instead of 3s, rather than stalling several times to get back there. After a day an
+entry is dropped, since a streamer's connection may be different by then. It still tries
+less buffer after a steady stretch, so a remembered buffer comes down by itself.
