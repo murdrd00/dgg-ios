@@ -250,3 +250,10 @@ launch, through the shared URL cache, so an app left open for days never saw new
 (mrmaga and TDS, 2026-11-15). Now the emote list, its stylesheet and the flair list are
 fetched past the cache, again every 10 minutes and whenever the app comes back to the
 front. When the emote list changed, chat lines are rebuilt so new ones show.
+
+## Following hosts
+
+Same as dgg-tv (its NOTES.md has the details of the site's `dggApi:hosting` and
+`dggApi:streamInfo` messages): with Follow hosts on, the app switches when the mods host
+something new or one of Destiny's streams newly goes live, only while a stream is open and
+only on the change, skipping YouTube. `EmbedFeed.swift` is copied from dgg-tv for this.

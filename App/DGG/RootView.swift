@@ -652,12 +652,13 @@ struct SettingsView: View {
                     Toggle("Keep playing in the background", isOn: $vm.backgroundAudio)
                     Toggle("Picture in Picture on leaving", isOn: $vm.pipOnLeave)
                     Toggle("Minimize latency", isOn: $vm.minimizesLatency)
+                    Toggle("Follow hosts", isOn: $vm.followsHosts)
                     Toggle("Extra buffer on mobile data", isOn: $vm.cushionOnData)
                     Toggle("Auto volume in audio only", isOn: $vm.autoVolume)
                 } header: {
                     Text("Streams")
                 } footer: {
-                    Text("Minimize latency keeps Kick streams as close to live as each one can manage, skipping ahead once when a stream opens. Extra buffer on mobile data plays about 20 to 25 seconds behind instead, so short signal drops don't cut out. Each applies when a stream opens. Auto volume evens out loud and quiet moments while listening in audio only on Kick and Twitch.")
+                    Text("Minimize latency keeps Kick streams as close to live as each one can manage, skipping ahead once when a stream opens. Extra buffer on mobile data plays about 20 to 25 seconds behind instead, so short signal drops don't cut out. Each applies when a stream opens. Auto volume evens out loud and quiet moments while listening in audio only on Kick and Twitch. Follow hosts switches to whatever the mods host and to Destiny when he goes live, skipping YouTube.")
                 }
 
                 if !vm.ignored.isEmpty {
