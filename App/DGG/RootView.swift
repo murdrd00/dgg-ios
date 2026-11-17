@@ -594,11 +594,13 @@ struct Composer: View {
                 // The tray stands in for the keyboard, like the emoji one.
                 if trayOpen { typing = false } else { typing = true }
             } label: {
-                Image(systemName: trayOpen ? "keyboard" : "face.smiling")
+                // Plain grey, like the settings gear.
+                Image(systemName: trayOpen ? "keyboard.fill" : "face.smiling.fill")
                     .font(.system(size: 22))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.65))
                     .frame(width: 32, height: 32)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel(trayOpen ? "Keyboard" : "Emotes")
             if !draft.isEmpty {
                 if vm.holdToSend {

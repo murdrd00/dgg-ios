@@ -18,6 +18,10 @@ struct ProfileView: View {
                 Group {
                     if let card {
                         IDCard(card: card)
+                            // Room for the near edge as it swings toward you
+                            // mid-turn: the row crops anything outside it.
+                            .padding(.vertical, 28)
+                            .padding(.horizontal, 6)
                     } else if loaded {
                         Text("Couldn't load the Membership Card.")
                             .foregroundStyle(.secondary)
@@ -76,7 +80,7 @@ struct IDCard: View {
                 back.opacity(flipped ? 1 : 0)
                     .rotation3DEffect(.degrees(180), axis: (0, 1, 0))
             }
-        .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (0, 1, 0), perspective: 0.5)
+        .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (0, 1, 0), perspective: 0.25)
         .contentShape(.rect)
         .onTapGesture {
             withAnimation(.spring(duration: 0.5)) { flipped.toggle() }
