@@ -68,6 +68,7 @@ final class ChatCell: UITableViewCell {
     func target(at point: CGPoint) -> Target? {
         let p = contentView.convert(point, to: text)
         let manager = text.layoutManager
+        guard manager.numberOfGlyphs > 0 else { return nil }
         let glyph = manager.glyphIndex(for: p, in: text.textContainer)
         let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1),
                                        in: text.textContainer)
@@ -210,6 +211,10 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
     // MARK: - Updates
 
     private func tick() {
+        // Listening with the phone locked keeps the app running, and this was
+        // laying out chat eight times a second for nobody. Lines wait in the
+        // model, which caps them, and arrive together on coming back.
+        guard UIApplication.shared.applicationState != .background else { return }
         if following, !touching { vm.flush() }
         if generation != emotes.generation || fontSize != vm.chatFontSize || rowStyle != vm.rowStyle {
             generation = emotes.generation

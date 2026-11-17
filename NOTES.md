@@ -266,3 +266,21 @@ or the app closes. Reopening Destiny the same night starts at the 5.5s it had wo
 to instead of 3s, rather than stalling several times to get back there. After a day an
 entry is dropped, since a streamer's connection may be different by then. It still tries
 less buffer after a steady stretch, so a remembered buffer comes down by itself.
+
+## Profile
+
+Settings shows one Profile row when signed in, opening the destiny.gg Membership Card,
+the account and signing out. The card comes from the public page destiny.gg/u/<name>
+(`ProfileCard`, read by its `id-card__` classes), so the Login Key isn't sent for it. It
+has the photo, tier, team, name, member-since date, nationality, gender, age, standing,
+bio, the hand-drawn signature (SVG path data in a 5900 x 1000 box) and member number;
+the card turns over to show the back. Editing stays on the site: `/profile/update` is a
+form for the website session, and posting it from the app would mean imitating the site
+as the user. `dggprobe profile <name>` prints what the parser reads.
+
+## Emote tray
+
+The smiley next to the message box opens every emote on the site in place of the
+keyboard. A tap adds the emote and a space, so tapping again adds another. Holding one
+pins it to the front of the tray with a small pin, or unpins it; the list is kept as one
+comma-separated string (`pinnedEmotes`).

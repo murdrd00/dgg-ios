@@ -488,25 +488,95 @@ final class AACDecoder {
     }
 }
 
-// MARK: - Compressor
+// MARK: - Auto volume
 
-/// The same settings as Compresstiny's Auto volume, which ran in the browser on
-/// a Web Audio compressor: threshold -34 dB, 12 dB knee, 6:1, 4 ms attack, 250 ms
-/// release, then 2.2x. Web Audio also adds its own makeup, about +17 dB at these
-/// settings, so the total here is +24 dB. Stereo-linked, so the image doesn't
-/// wander, with a soft limit at the end for the peaks the attack lets through.
+/// Evens out loud and quiet, in three stages that each do one job.
+///
+/// The first version copied a Web Audio compressor: one fast compressor with a
+/// very low threshold and +24 dB of makeup, then a soft clip. One fast stage
+/// doing all the work is what made it pump, lift the room noise between words
+/// and crunch on shouting. Here:
+///
+/// 1. A slow leveller rides the overall loudness towards a target, the way a
+///    hand on the volume would. It listens to a few hundred milliseconds at a
+///    time, ignores bass when measuring, and holds still through silence, so
+///    a pause isn't turned up into hiss.
+/// 2. A gentle compressor takes the edge off what's left: a laugh or a shout
+///    that arrives faster than the leveller moves.
+/// 3. A limiter that reads a few milliseconds ahead stops peaks cleanly at the
+///    ceiling. Nothing is clipped, so nothing distorts.
+///
+/// All of it is stereo-linked, so the image doesn't wander.
 struct Compressor {
-    var threshold: Float = -34
-    var knee: Float = 12
-    var ratio: Float = 6
-    var makeup: Float = 24
+    // Leveller
+    /// Where speech should sit, dBFS RMS, before the compressor's makeup.
+    var target: Float = -18
+    /// Quieter than this is treated as silence, and the gain waits.
+    var gate: Float = -52
+    var mostBoost: Float = 22
+    var mostCut: Float = -14
+    // Compressor
+    var threshold: Float = -15
+    var knee: Float = 8
+    var ratio: Float = 3
+    var makeup: Float = 4
+    // Limiter
+    var ceiling: Float = 0.89
+
+    private let rate: Float
+    private var highpassIn: [Float] = [0, 0]
+    private var highpassOut: [Float] = [0, 0]
+    private let highpass: Float
+    private var meanSquare: Float = 0
+    private let window: Float
+    /// Starts with a little boost in hand, so the first words aren't quiet
+    /// while it works out where the stream sits.
+    private var riding: Float = 6
+    private var settled = false
+    private let up: Float
+    private let down: Float
+    private let quick: Float
+
     private var envelope: Float = 0
     private let attack: Float
     private let release: Float
 
+    private let ahead: Int
+    private var delay: [[Float]]
+    private var gains: [Float]
+    /// A double, because a float drifts over the hundreds of thousands of
+    /// samples in one segment.
+    private var gainSum: Double
+    private var at = 0
+    private var held: Float = 1
+    /// What each recent sample needs, one more than the delay, so the lowest
+    /// of them covers a sample for the whole time its gain is being eased in.
+    private var needs: [Float]
+    private var needAt = 0
+    private var lowest: Float = 1
+    private var lowestAt = 0
+    private let limiterRelease: Float
+
+    private static func pole(_ seconds: Float, _ rate: Float) -> Float { exp(-1 / (seconds * rate)) }
+
     init(sampleRate: Double = 48000) {
-        attack = exp(-1 / Float(0.004 * sampleRate))
-        release = exp(-1 / Float(0.25 * sampleRate))
+        let rate = Float(sampleRate)
+        self.rate = rate
+        // 120 Hz, for measuring only: bass carries the energy but not the
+        // loudness, and music under speech would otherwise duck the speech.
+        highpass = 1 / (1 + 2 * .pi * 120 / rate)
+        window = Self.pole(0.3, rate)
+        up = Self.pole(1.8, rate)
+        down = Self.pole(0.45, rate)
+        quick = Self.pole(0.25, rate)
+        attack = Self.pole(0.008, rate)
+        release = Self.pole(0.18, rate)
+        ahead = max(1, Int(0.005 * rate))
+        delay = [Array(repeating: 0, count: ahead), Array(repeating: 0, count: ahead)]
+        gains = Array(repeating: 1, count: ahead)
+        needs = Array(repeating: 1, count: ahead + 1)
+        gainSum = Double(ahead)
+        limiterRelease = Self.pole(0.08, rate)
     }
 
     private func curve(_ x: Float) -> Float {
@@ -521,21 +591,70 @@ struct Compressor {
 
     mutating func process(_ buffer: AVAudioPCMBuffer) {
         guard let channels = buffer.floatChannelData else { return }
-        let count = Int(buffer.format.channelCount)
+        let count = min(Int(buffer.format.channelCount), 2)
+        guard count > 0 else { return }
         for i in 0..<Int(buffer.frameLength) {
+            // 1. How loud it is, bass aside.
+            var energy: Float = 0
             var peak: Float = 0
-            for c in 0..<count { peak = max(peak, abs(channels[c][i])) }
-            let level = 20 * log10(max(peak, 1e-6))
+            for c in 0..<count {
+                let x = channels[c][i]
+                let y = highpass * (highpassOut[c] + x - highpassIn[c])
+                highpassIn[c] = x
+                highpassOut[c] = y
+                energy += y * y
+                peak = max(peak, abs(x))
+            }
+            energy /= Float(count)
+            meanSquare = window * meanSquare + (1 - window) * energy
+            let loudness = 10 * log10(max(meanSquare, 1e-10))
+            if loudness > gate {
+                let wanted = min(mostBoost, max(mostCut, target - loudness))
+                // Quick to find its place when a stream opens, then unhurried:
+                // down faster than up, since too loud is worse than too quiet.
+                let pace = !settled ? quick : wanted < riding ? down : up
+                riding = pace * riding + (1 - pace) * wanted
+                if !settled, abs(wanted - riding) < 1.5 { settled = true }
+            }
+
+            // 2. Whatever still jumps out.
+            let level = 20 * log10(max(peak, 1e-6)) + riding
             let reduction = curve(level) - level
             let coefficient = reduction < envelope ? attack : release
             envelope = coefficient * envelope + (1 - coefficient) * reduction
-            let gain = pow(10, (envelope + makeup) / 20)
-            for c in 0..<count {
-                let v = channels[c][i] * gain
-                // Soft limit above 0.8, tending to 1.
-                let a = abs(v)
-                channels[c][i] = a <= 0.8 ? v : (v < 0 ? -1 : 1) * (0.8 + 0.2 * tanh((a - 0.8) / 0.2))
+            let gain = pow(10, (riding + envelope + makeup) / 20)
+
+            // 3. The limiter sees this sample now and plays it `ahead` later,
+            // by which time its gain has already eased down to fit.
+            let loudest = peak * gain
+            let needed = loudest > ceiling ? ceiling / loudest : 1
+            let leaving = needAt == lowestAt
+            needs[needAt] = needed
+            if needed <= lowest {
+                lowest = needed
+                lowestAt = needAt
+            } else if leaving {
+                // The lowest has just aged out, so find the next.
+                lowest = needs[0]
+                lowestAt = 0
+                for n in 1..<needs.count where needs[n] <= lowest {
+                    lowest = needs[n]
+                    lowestAt = n
+                }
             }
+            needAt = (needAt + 1) % needs.count
+            held = lowest < held ? lowest : limiterRelease * held + (1 - limiterRelease) * lowest
+            gainSum += Double(held) - Double(gains[at])
+            gains[at] = held
+            let limit = min(1, Float(gainSum / Double(ahead)))
+            for c in 0..<count {
+                let out = delay[c][at] * limit
+                delay[c][at] = channels[c][i] * gain
+                channels[c][i] = max(-1, min(1, out))
+            }
+            at = (at + 1) % ahead
         }
+        // Rounding in the running sum adds up over hours.
+        gainSum = gains.reduce(0) { $0 + Double($1) }
     }
 }

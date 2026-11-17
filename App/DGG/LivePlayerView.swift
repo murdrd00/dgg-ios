@@ -85,6 +85,16 @@ struct LivePlayerView: UIViewRepresentable {
         return v
     }
 
+    /// Going to audio only or closing the player takes the view away with a
+    /// floating picture still up. Its "stopped" message then never arrives, and
+    /// the app went on believing the picture was floating: the next stream
+    /// showed "Playing in Picture in Picture" over nothing.
+    static func dismantleUIView(_ v: Surface, coordinator: ()) {
+        v.pip?.stopPictureInPicture()
+        let stopped = v.onPipChange
+        DispatchQueue.main.async { stopped(false) }
+    }
+
     func updateUIView(_ v: Surface, context: Context) {
         if v.playerLayer.player !== player { v.playerLayer.player = player }
         v.onDisplayReady = onDisplayReady

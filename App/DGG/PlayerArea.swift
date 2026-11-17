@@ -6,35 +6,151 @@ import DGGKit
 /// YouTube can't be resolved to a stream on the device, but iOS has a web engine,
 /// so its own player does the job. Loaded under the site's address because
 /// YouTube refuses to play for a page with no origin.
+///
+/// It's made to behave like the other player: YouTube's own controls are off and
+/// touches pass through, so a tap brings up this app's controls and a swipe
+/// changes embed, the same as on Kick or Twitch. Pause and play are sent to it.
 struct YouTubePlayer: UIViewRepresentable {
     let videoID: String
+    var paused = false
+    /// Next (+1) or previous (-1), from the lock screen or headphones.
+    var onStep: (Int) -> Void = { _ in }
 
-    final class Coordinator { var loaded: String? }
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+        var loaded: String?
+        var paused = false
+        var pausedAt: Date?
+        var onStep: (Int) -> Void = { _ in }
+        weak var web: WKWebView?
+        var unlock: Task<Void, Never>?
+
+        func userContentController(_ controller: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any],
+                  let kind = body["kind"] as? String else { return }
+            switch kind {
+            case "next": onStep(1)
+            case "previous": onStep(-1)
+            case "state":
+                // 1 is playing. Once it is, touches go to this app's controls.
+                if body["value"] as? Int == 1 {
+                    unlock?.cancel()
+                    web?.isUserInteractionEnabled = false
+                }
+            case "error":
+                web?.isUserInteractionEnabled = true
+            default: break
+            }
+        }
+
+        /// If it never starts by itself, YouTube is showing something that needs
+        /// a tap (its play button, or a message), so let touches through to it.
+        func watchForStart() {
+            unlock?.cancel()
+            unlock = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, !self.paused else { return }
+                self.web?.isUserInteractionEnabled = true
+            }
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// The lock screen and Control Center show whatever the page's media session
+    /// asks for, and YouTube asks for 15 second skips. This runs in its frame
+    /// before it does: skips are refused, and next and previous come here.
+    private static let mediaKeys = """
+    (function () {
+      var ms = navigator.mediaSession;
+      if (!ms || ms.dggDone) { return; }
+      ms.dggDone = true;
+      var post = function (kind) {
+        try { window.webkit.messageHandlers.dgg.postMessage({ kind: kind }); } catch (e) {}
+      };
+      var set = ms.setActionHandler.bind(ms);
+      var ours = {
+        nexttrack: function () { post('next'); },
+        previoustrack: function () { post('previous'); },
+        seekbackward: null, seekforward: null, seekto: null
+      };
+      var apply = function () {
+        for (var k in ours) { try { set(k, ours[k]); } catch (e) {} }
+      };
+      ms.setActionHandler = function (action, handler) {
+        if (action in ours) { apply(); return; }
+        try { set(action, handler); } catch (e) {}
+      };
+      apply();
+    })();
+    """
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(context.coordinator, name: "dgg")
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.mediaKeys, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
         web.backgroundColor = .black
         web.scrollView.isScrollEnabled = false
+        web.isUserInteractionEnabled = false
+        context.coordinator.web = web
         return web
     }
 
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.unlock?.cancel()
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "dgg")
+    }
+
     func updateUIView(_ web: WKWebView, context: Context) {
-        guard context.coordinator.loaded != videoID else { return }
-        context.coordinator.loaded = videoID
+        let c = context.coordinator
+        c.onStep = onStep
+        if c.paused != paused {
+            c.paused = paused
+            if paused {
+                c.pausedAt = Date()
+                web.evaluateJavaScript("player && player.pauseVideo && player.pauseVideo()")
+            } else if let at = c.pausedAt, Date().timeIntervalSince(at) > 5 {
+                // Paused for long, a live stream has moved on: start again at live.
+                c.loaded = nil
+            } else {
+                web.evaluateJavaScript("player && player.playVideo && player.playVideo()")
+            }
+        }
+        guard c.loaded != videoID else { return }
+        c.loaded = videoID
+        // Ids arrive from chat and the site's list, and this one goes into a page.
+        let id = videoID.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
         let html = """
         <!doctype html><html><head>
         <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-        <style>html,body{margin:0;height:100%;background:#000}iframe{border:0;width:100%;height:100%}</style>
-        </head><body><iframe allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen
-        referrerpolicy="strict-origin-when-cross-origin"
-        src="https://www.youtube.com/embed/\(videoID)?autoplay=1&playsinline=1&rel=0"></iframe></body></html>
+        <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}
+        #p,iframe{border:0;width:100%;height:100%;display:block}</style>
+        </head><body><div id="p"></div><script>
+        var player;
+        var post = function (m) { try { window.webkit.messageHandlers.dgg.postMessage(m); } catch (e) {} };
+        function onYouTubeIframeAPIReady() {
+          player = new YT.Player('p', {
+            width: '100%', height: '100%', videoId: '\(id)',
+            playerVars: { autoplay: 1, playsinline: 1, controls: 0, rel: 0, fs: 0, disablekb: 1,
+                          iv_load_policy: 3, origin: 'https://www.destiny.gg' },
+            events: {
+              onReady: function (e) { e.target.playVideo(); },
+              onStateChange: function (e) { post({ kind: 'state', value: e.data }); },
+              onError: function (e) { post({ kind: 'error', value: e.data }); }
+            }
+          });
+        }
+        </script><script src="https://www.youtube.com/iframe_api"></script></body></html>
         """
+        web.isUserInteractionEnabled = false
         web.loadHTMLString(html, baseURL: URL(string: "https://www.destiny.gg"))
+        c.watchForStart()
     }
 }
 
@@ -50,6 +166,7 @@ struct PlayerArea: View {
     @State private var controls = true
     @State private var hideControls: Task<Void, Never>?
     @State private var pipRequest = 0
+    @Environment(\.openURL) private var openURL
 
     private static let toSwitch: CGFloat = 110
 
@@ -83,9 +200,7 @@ struct PlayerArea: View {
             } else if vm.noPicture, !isYouTube, !vm.userPaused {
                 errorCard("No picture from this stream yet.")
             }
-            // YouTube's player takes taps for itself, so one couldn't bring
-            // these back. It keeps them up.
-            if controls || isYouTube { controlsLayer.transition(.opacity) }
+            if controls { controlsLayer.transition(.opacity) }
         }
         .clipped()
         .contentShape(.rect)
@@ -113,7 +228,9 @@ struct PlayerArea: View {
                 Label("Playing in Picture in Picture", systemImage: "pip")
                     .font(.footnote).foregroundStyle(.white.opacity(0.7)).zIndex(2)
             } else if let ref = vm.selected, ref.platform == .youtube {
-                YouTubePlayer(videoID: ref.path).zIndex(2)
+                YouTubePlayer(videoID: ref.path, paused: vm.userPaused,
+                              onStep: { vm.step($0) }).zIndex(2)
+                if vm.userPaused { centerButton("play.fill").zIndex(3) }
             } else if vm.userPaused {
                 centerButton("play.fill").zIndex(2)
             } else if vm.selected != nil, !vm.isPlaying, vm.playerError == nil {
@@ -154,6 +271,11 @@ struct PlayerArea: View {
                 if vm.latencyShown, vm.selected?.platform != .youtube {
                     LatencyBadge(player: vm.player)
                 }
+                if let ref = vm.selected, isYouTube,
+                   let page = URL(string: "https://www.youtube.com/watch?v=\(ref.path)") {
+                    // Its own app, for anything this player won't do.
+                    roundButton("arrow.up.forward.app") { openURL(page) }
+                }
                 if !isYouTube {
                     roundButton("headphones") {
                         withAnimation(.snappy(duration: 0.25)) { vm.audioOnly = true }
@@ -173,7 +295,7 @@ struct PlayerArea: View {
         .padding(10)
         .overlay {
             // Paused, the play button stays up by itself in the picture.
-            if vm.isPlaying, !vm.userPaused, !vm.pipActive { centerButton("pause.fill") }
+            if vm.isPlaying || isYouTube, !vm.userPaused, !vm.pipActive { centerButton("pause.fill") }
         }
     }
 

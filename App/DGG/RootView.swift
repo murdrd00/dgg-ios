@@ -201,17 +201,7 @@ struct EmbedStrip: View {
                     Image(systemName: "pin").foregroundStyle(Color.primary.opacity(0.65))
                 }
             }
-            HStack(spacing: 4) {
-                Circle().fill(vm.connected ? .green : .orange).frame(width: 7, height: 7)
-                if vm.connected {
-                    Text(vm.viewerCount.formatted())
-                        .font(.caption2).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(vm.connected ? "\(vm.viewerCount) connected" : vm.link.label)
+            ConnectionBadge(vm: vm)
             Button(action: onSettings) {
                 Image(systemName: "gearshape.fill")
                     .foregroundStyle(Color.primary.opacity(0.65))
@@ -240,6 +230,26 @@ struct EmbedStrip: View {
             .background(on ? Color.primary : Color.raised, in: .capsule)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The dot and the connected count. Its own view because the count follows
+/// people joining and leaving, and that shouldn't redraw every pill with it.
+private struct ConnectionBadge: View {
+    var vm: BigscreenViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(vm.connected ? .green : .orange).frame(width: 7, height: 7)
+            if vm.connected {
+                Text(vm.viewerCount.formatted())
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(vm.connected ? "\(vm.viewerCount) connected" : vm.link.label)
     }
 }
 
@@ -487,6 +497,9 @@ struct Composer: View {
 
     @State private var draft = ""
     @FocusState private var typing: Bool
+    @State private var trayOpen = false
+    /// Held emotes, first in the tray. Kept as one comma-separated string.
+    @AppStorage("pinnedEmotes") private var pinnedRaw = ""
     private static let longest = 512
 
     private var lastWord: Substring {
@@ -503,16 +516,18 @@ struct Composer: View {
     }
 
     var body: some View {
+        // Worked out once: it filters and sorts every emote name.
+        let offered = typing ? suggestions : []
         VStack(spacing: 0) {
             if let notice = vm.chatNotice {
                 Text(notice).font(.caption).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12).padding(.top, 4)
             }
-            if typing, !suggestions.isEmpty {
+            if !offered.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
-                        ForEach(suggestions, id: \.self) { name in
+                        ForEach(offered, id: \.self) { name in
                             Button { complete(name) } label: { suggestion(name) }
                                 .buttonStyle(.plain)
                         }
@@ -521,6 +536,9 @@ struct Composer: View {
                 }
                 .scrollIndicators(.hidden)
                 .padding(.top, 6)
+            }
+            if trayOpen, vm.accountName != nil {
+                emoteTray.transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if vm.accountName != nil {
                 field
@@ -571,6 +589,17 @@ struct Composer: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.raised, in: .rect(cornerRadius: 18))
+            Button {
+                withAnimation(.snappy(duration: 0.25)) { trayOpen.toggle() }
+                // The tray stands in for the keyboard, like the emoji one.
+                if trayOpen { typing = false } else { typing = true }
+            } label: {
+                Image(systemName: trayOpen ? "keyboard" : "face.smiling")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32)
+            }
+            .accessibilityLabel(trayOpen ? "Keyboard" : "Emotes")
             if !draft.isEmpty {
                 if vm.holdToSend {
                     HoldToSend(action: send)
@@ -583,6 +612,83 @@ struct Composer: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .onChange(of: vm.composerPrefill, initial: true) { _, _ in takePrefill() }
+        .onChange(of: typing) { _, now in
+            if now, trayOpen { withAnimation(.snappy(duration: 0.25)) { trayOpen = false } }
+        }
+    }
+
+    // MARK: - Emote tray
+
+    private var pinned: [String] {
+        pinnedRaw.split(separator: ",").map(String.init)
+    }
+
+    /// Every emote on the site: held ones first, the rest A to Z.
+    private var trayEmotes: [String] {
+        let all = emotes.allPrefixes
+        let held = pinned.filter(all.contains)
+        let rest = all.subtracting(held)
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return held + rest
+    }
+
+    private var emoteTray: some View {
+        let held = Set(pinned)
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 4)], spacing: 4) {
+                ForEach(trayEmotes, id: \.self) { name in
+                    trayCell(name, held: held.contains(name))
+                }
+            }
+            .padding(10)
+        }
+        .frame(height: 250)
+        .background(Color.raised.opacity(0.5))
+    }
+
+    private func trayCell(_ name: String, held: Bool) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let look = emotes.preview(name) {
+                    let box: CGFloat = 34
+                    let size = min(box / CGFloat(max(look.base.height, 1)), 50 / CGFloat(look.advance))
+                    EmoteView(look: look, scale: size, store: emotes)
+                        .frame(width: CGFloat(look.advance) * size, height: box)
+                        .clipped()
+                } else {
+                    Text(name).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
+            .frame(width: 54, height: 46)
+            if held {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tint)
+                    .padding(3)
+            }
+        }
+        .contentShape(.rect)
+        // Tap adds it, with a space after, so tapping again adds another.
+        .onTapGesture { insert(name) }
+        // Hold pins it to the top of the tray, or unpins it.
+        .onLongPressGesture(minimumDuration: 0.35) { togglePin(name) }
+        .accessibilityLabel(name)
+        .accessibilityHint(held ? "Hold to unpin" : "Hold to pin")
+    }
+
+    private func insert(_ name: String) {
+        var text = draft
+        if !text.isEmpty, !text.hasSuffix(" ") { text += " " }
+        text += name + " "
+        guard text.count <= Self.longest else { return }
+        draft = text
+    }
+
+    private func togglePin(_ name: String) {
+        var list = pinned
+        if let i = list.firstIndex(of: name) { list.remove(at: i) } else { list.insert(name, at: 0) }
+        pinnedRaw = list.joined(separator: ",")
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     }
 
     /// Whisper, from the user card, fills the box and hands over the keyboard.
@@ -598,8 +704,7 @@ struct Composer: View {
     }
 
     private func send() {
-        vm.send(draft)
-        draft = ""
+        if vm.send(draft) { draft = "" }
     }
 }
 
@@ -618,9 +723,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("Signed in as", value: vm.accountLabel)
-                    if vm.hasLoginKey {
-                        Button("Sign out", role: .destructive) { vm.setLoginKey(nil) }
+                    if vm.hasLoginKey || vm.accountName != nil {
+                        // One row: the card, the account and signing out are inside.
+                        NavigationLink {
+                            ProfileView(vm: vm)
+                        } label: {
+                            LabeledContent("Profile", value: vm.accountLabel)
+                        }
                     } else {
                         SecureField("Login Key", text: $key)
                             .textInputAutocapitalization(.never)
@@ -635,7 +744,9 @@ struct SettingsView: View {
                 } header: {
                     Text("Account")
                 } footer: {
-                    Text("Create a key under Profile, then Developer. It stays in this phone's Keychain and is only sent to destiny.gg. Treat it like a password.")
+                    if !(vm.hasLoginKey || vm.accountName != nil) {
+                        Text("From destiny.gg, under Profile then Developer. Kept in the Keychain.")
+                    }
                 }
 
                 Section("Chat") {
@@ -647,7 +758,6 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Hide offline channels", isOn: $vm.hideOffline)
                     Toggle("Latency counter", isOn: $vm.latencyShown)
                     Toggle("Keep playing in the background", isOn: $vm.backgroundAudio)
                     Toggle("Picture in Picture on leaving", isOn: $vm.pipOnLeave)
@@ -658,7 +768,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Streams")
                 } footer: {
-                    Text("Minimize latency keeps Kick streams as close to live as each one can manage, skipping ahead once when a stream opens. Extra buffer on mobile data plays about 20 to 25 seconds behind instead, so short signal drops don't cut out. Each applies when a stream opens. Auto volume evens out loud and quiet moments while listening in audio only on Kick and Twitch. Follow hosts switches to whatever the mods host and to Destiny when he goes live, skipping YouTube.")
+Text("Minimize latency is Kick only. Extra buffer plays about 20 seconds behind on mobile data to ride out dead spots. Auto volume is Kick and Twitch.")
                 }
 
                 if !vm.ignored.isEmpty {

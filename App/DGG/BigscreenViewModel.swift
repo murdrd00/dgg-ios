@@ -261,7 +261,11 @@ final class LiveEdge {
     /// Drops what's over a day old. A stream that ends keeps its entry until
     /// then, in case it's back later the same night.
     func forget(allBut live: Set<String>) {
-        learned = learned.filter { Date().timeIntervalSince($0.value.savedAt) < Self.memory }
+        // Called every time the list is ranked, so it only writes when
+        // something has actually aged out.
+        let fresh = learned.filter { Date().timeIntervalSince($0.value.savedAt) < Self.memory }
+        guard fresh.count != learned.count else { return }
+        learned = fresh
         saveLearned()
     }
 }
@@ -319,12 +323,6 @@ final class BigscreenViewModel {
     /// Saved under its old key: 2 meant this, and anything else is off.
     var darkensOtherEmbeds: Bool = Saved.value("chatFilter", 0) == 2 {
         didSet { Saved.store(darkensOtherEmbeds ? 2 : 0, "chatFilter") }
-    }
-    var hideOffline: Bool = Saved.value("hideOffline", true) {
-        didSet {
-            Saved.store(hideOffline, "hideOffline")
-            tick()
-        }
     }
     var chatWidth: Double = Saved.value("chatWidth", 540) {
         didSet { Saved.store(chatWidth, "chatWidth") }
@@ -505,7 +503,12 @@ final class BigscreenViewModel {
     }
 
     private func pauseListening() {
-        guard selected != nil, selected?.youTubeAppURL == nil else { return }
+        guard let selected else { return }
+        // YouTube's player is a web view, which the picture tells to pause.
+        guard selected.youTubeAppURL == nil else {
+            userPaused = true
+            return
+        }
         if engineActive { autoVolumePlayer.pause() } else { player.pause() }
         pausedAt = Date()
         userPaused = true
@@ -516,6 +519,7 @@ final class BigscreenViewModel {
     private func resumeListening() {
         defer { pausedAt = nil }
         userPaused = false
+        if selected?.youTubeAppURL != nil { return }
         if let pausedAt, Date().timeIntervalSince(pausedAt) > 5, let selected {
             load(selected, quality: wantsQuality)
         } else if engineActive {
@@ -550,6 +554,8 @@ final class BigscreenViewModel {
                 rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // Paused by hand before the call, it stays paused after it.
+                guard !self.userPaused else { return }
                 if type == .began {
                     self.pausedAt = Date()
                 } else if type == .ended, options.contains(.shouldResume) {
@@ -844,12 +850,16 @@ final class BigscreenViewModel {
 
     private func receive(_ items: [EmbedFeed.Item]) {
         feedItems = items
+        // Only what's different: every write here redraws whatever reads it,
+        // and the feed repeats itself every few seconds.
         for item in items {
-            if let name = item.name, !name.isEmpty { channelNames[item.ref.token] = name }
-            if let title = item.title, !title.isEmpty { titles[item.ref.token] = title }
+            let token = item.ref.token
+            if let name = item.name, !name.isEmpty, channelNames[token] != name { channelNames[token] = name }
+            if let title = item.title, !title.isEmpty, titles[token] != title { titles[token] = title }
         }
-        offline = Set(items.filter { $0.live == false }.map(\.ref.token))
-        checkedOnce = true
+        let down = Set(items.filter { $0.live == false }.map(\.ref.token))
+        if down != offline { offline = down }
+        if !checkedOnce { checkedOnce = true }
         tick()
         // The order changes with the viewers, and so what next and previous can do.
         updateNowPlaying()
@@ -1411,26 +1421,28 @@ final class BigscreenViewModel {
         lastRank = Date()
         if let feedItems {
             // A finished YouTube video stays: a mod may have put it up on purpose.
-            embeds = feedItems
-                .filter { !hideOffline || $0.live != false || $0.ref.platform == .youtube }
-                .map { EmbedTracker.Entry(ref: $0.ref, viewers: $0.watching) }
+            show(feedItems
+                .filter { $0.live != false || $0.ref.platform == .youtube }
+                .map { EmbedTracker.Entry(ref: $0.ref, viewers: $0.watching) })
             return
         }
         let all = tracker.ranked()
         lookUpNewVideos(all.map(\.ref))
         let hidden = unavailableVideos.union(hiddenDuplicates(all.map(\.ref)))
         let ranked = all.filter { !hidden.contains($0.ref.token) }
-        if hideOffline {
-            // Before the first check nothing is known, so show everything
-            // rather than an empty list; afterwards show only what is live.
-            embeds = checkedOnce
-                ? ranked.filter { confirmedLive.contains($0.ref.token) }
-                : ranked
-        } else {
-            embeds = ranked
-        }
+        // Offline channels are never listed. Before the first check nothing
+        // is known, so show everything rather than an empty list.
+        show(checkedOnce
+            ? ranked.filter { confirmedLive.contains($0.ref.token) }
+            : ranked)
 
         // No auto-select: the app opens on the embed list and the user picks.
+    }
+
+    /// The list is ranked every few seconds and is usually the same as before.
+    /// Setting it regardless redrew the row of pills each time.
+    private func show(_ list: [EmbedTracker.Entry]) {
+        if list != embeds { embeds = list }
     }
 
     func tick() { lastRank = .distantPast; refreshEmbeds() }
@@ -1456,20 +1468,28 @@ final class BigscreenViewModel {
     }
 
     /// Posts as the signed-in user. Nothing else in the app sends a message.
-    func send(_ text: String) {
+    /// False means it wasn't sent and the message box should keep what was typed.
+    @discardableResult
+    func send(_ text: String) -> Bool {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, accountName != nil else { return }
+        guard !clean.isEmpty, accountName != nil else { return false }
         #if DEBUG
         if pretendSignedIn {
             injectTestLine(clean, nick: "TEST")
-            return
+            return true
         }
         #endif
+        // With chat down the message went nowhere and the box was emptied anyway.
+        guard connected else {
+            say("Chat is reconnecting. Try again in a moment")
+            return false
+        }
         if clean.hasPrefix("/"), !clean.lowercased().hasPrefix("/me ") {
             command(clean)
-            return
+            return true
         }
         client.send(message: clean)
+        return true
     }
 
     /// A command must never reach chat as a message: `/w someone secret` would
@@ -1881,15 +1901,10 @@ final class BigscreenViewModel {
         displayReady[nextIndex] = false
 
         guard ref.youTubeAppURL == nil else {
-            player.isMuted = true
-            Task {
-                let image = await thumbnail(ref)
-                guard id == loadID else { return }
-                if let image { backdrop = image }
-                // Fading in over the video, which can go once it's covered.
-                try? await Task.sleep(for: .seconds(0.5))
-                if id == loadID, image != nil { clearPicture() }
-            }
+            // YouTube's own player covers the picture straight away. The last
+            // stream used to carry on underneath, muted, until a thumbnail
+            // nothing here shows had downloaded, and for good if it never did.
+            clearPicture()
             return
         }
 
