@@ -1766,6 +1766,8 @@ final class BigscreenViewModel {
     private static let wontPlay = "This stream wouldn't play."
 
     private static let offlineMessage = "This stream is offline."
+    /// AngelThump passes on AV1, which only newer iPhones (15 Pro on) decode.
+    private static let av1Message = "This stream is in AV1, which this iPhone can't play. Audio only works."
 
     private static func explain(_ error: Error) -> String {
         if case ResolveError.offline = error { return offlineMessage }
@@ -1953,7 +1955,11 @@ final class BigscreenViewModel {
                 guard id == loadID else { return }
                 // Without signal everything fails, which says nothing about the
                 // rewritten stream.
-                if item.status == .failed, lowLatency, networkUp, reuse == nil {
+                if item.status == .failed, ref.platform == .angelthump, !StreamFormat.deviceDecodesAV1,
+                   await StreamFormat.isAV1(master: url) {
+                    guard id == loadID else { return }
+                    fail(Self.av1Message)
+                } else if item.status == .failed, lowLatency, networkUp, reuse == nil {
                     plainStreams.insert(ref.token)
                     load(ref, quality: quality)
                 } else if item.status == .failed {
