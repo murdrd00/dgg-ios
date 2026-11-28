@@ -6,7 +6,7 @@ import SafariServices
 ///
 /// A DinkDonk movie poll (dinkdonk.mov) starts at half height, with chat
 /// above still scrollable and tappable, so a new poll link from the caster
-/// can be seen and opened. Anything else starts full height.
+/// can be seen and opened. Every page starts that way; drag up for full height.
 struct WebPage: Identifiable, Equatable {
     let url: URL
     var id: URL { url }
@@ -47,7 +47,9 @@ private struct WebSheet: View {
 
     init(page: WebPage) {
         self.page = page
-        _detent = State(initialValue: page.isPoll ? .medium : .large)
+        // Always half height first. Opened full height, the app behind
+        // stayed blurred even after dragging it down to half.
+        _detent = State(initialValue: .medium)
     }
 
     var body: some View {

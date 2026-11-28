@@ -145,6 +145,7 @@ struct RootView: View {
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
         if env["DGG_TEST_POLL"] != nil { vm.runFakePoll() }
         if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
+        if let page = env["DGG_TEST_WEB"].flatMap(URL.init(string:)) { webPage = WebPage(url: page) }
     }
     #endif
 
