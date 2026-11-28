@@ -240,7 +240,7 @@ private struct ConnectionBadge: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Circle().fill(vm.connected ? .green : .orange).frame(width: 7, height: 7)
+            Circle().fill(vm.connected ? .green : .red).frame(width: 7, height: 7)
             if vm.connected {
                 Text(vm.viewerCount.formatted())
                     .font(.caption2).monospacedDigit()
