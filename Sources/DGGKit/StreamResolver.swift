@@ -123,7 +123,7 @@ public enum AngelThumpResolver {
         var c = URLComponents(string: "https://vigor.angelthump.com/hls/\(name).m3u8")
         c?.queryItems = [URLQueryItem(name: "token", value: token)]
         guard let url = c?.url else { throw ResolveError.badResponse("angelthump url") }
-        return url
+        return await AngelThumpEdges.working(master: url)
     }
 
     /// An empty list means the channel exists and isn't streaming. Anything
