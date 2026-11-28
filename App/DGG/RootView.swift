@@ -40,9 +40,8 @@ struct RootView: View {
     @State private var showSettings = false
     @State private var chatShown = true
     @State private var card: ChatUserRef?
-    @State private var pollPage: PollPage?
+    @State private var webPage: WebPage?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
 
     private let rank = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
     private let liveness = Timer.publish(every: 25, on: .main, in: .common).autoconnect()
@@ -109,14 +108,7 @@ struct RootView: View {
             SettingsView(vm: vm)
                 .presentationDetents([.large])
         }
-        .sheet(item: $pollPage) { page in
-            SafariSheet(url: page.url)
-                .ignoresSafeArea()
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                // Chat above stays live at half height.
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        }
+        .webSheet($webPage)
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
                 .presentationDetents([.medium, .large])
@@ -129,7 +121,7 @@ struct RootView: View {
             EmbedStrip(vm: vm, onPick: watch, onSettings: { showSettings = true })
             if let post = vm.shownXPost {
                 XPostCard(post: post, size: vm.chatFontSize) {
-                    if let url = post.url { openURL(url) }
+                    if let url = post.url { openLink(url) }
                 }
             }
             if let pin = vm.shownPin { PinCard(pin: pin, vm: vm, emotes: emotes) }
@@ -166,7 +158,8 @@ struct RootView: View {
         vm.stopPlayback()
     }
 
-    /// An embed link plays here, and anything else opens outside the app.
+    /// An embed link plays here. Anything else opens in its own app if that's
+    /// installed, and otherwise in the in-app browser.
     private func follow(_ word: String) {
         if let ref = EmbedRef.scan(word).first, ref.playsInApp || ref.platform == .youtube {
             watch(ref)
@@ -174,9 +167,11 @@ struct RootView: View {
         }
         let text = word.contains("://") ? word : "https://\(word)"
         guard let url = URL(string: text) else { return }
-        // A movie poll opens over the app, with chat still in view.
-        if let page = PollPage.from(url) { pollPage = page; return }
-        openURL(url)
+        openLink(url)
+    }
+
+    private func openLink(_ url: URL) {
+        WebPage.open(url) { webPage = $0 }
     }
 }
 
@@ -802,7 +797,7 @@ struct SettingsView: View {
                             key = ""
                         }
                         .disabled(key.isEmpty)
-                        Link("Get a Login Key", destination: Self.keyPage)
+                        WebLink("Get a Login Key", destination: Self.keyPage)
                     }
                 } header: {
                     Text("Account")

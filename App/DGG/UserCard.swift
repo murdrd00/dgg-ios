@@ -8,11 +8,11 @@ struct UserCard: View {
     var vm: BigscreenViewModel
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     /// Nil until Stalk is pressed.
     @State private var stalked: [StalkedLine]?
     @State private var stalking = false
     @State private var stalkFailed = false
+    @State private var webPage: WebPage?
 
     private var said: [DisplayLine] {
         vm.lines.filter { $0.line.nick.lowercased() == nick.lowercased() && $0.whisper == nil }
@@ -39,6 +39,7 @@ struct UserCard: View {
         }
         .padding(.horizontal, 18).padding(.top, 22)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .webSheet($webPage)
     }
 
     private var actions: some View {
@@ -60,7 +61,7 @@ struct UserCard: View {
             action("Logs", "doc.text", on: false) {
                 var parts = URLComponents(string: "https://rustlesearch.dev/")!
                 parts.queryItems = [URLQueryItem(name: "username", value: nick)]
-                if let url = parts.url { openURL(url) }
+                if let url = parts.url { WebPage.open(url) { webPage = $0 } }
             }
         }
     }

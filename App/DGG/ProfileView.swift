@@ -39,9 +39,9 @@ struct ProfileView: View {
             Section("Account") {
                 LabeledContent("Signed in as", value: vm.accountLabel)
                 if let page = card?.page {
-                    Link("View public profile", destination: page)
+                    WebLink("View public profile", destination: page)
                 }
-                Link("Edit profile on destiny.gg", destination: Self.editPage)
+                WebLink("Edit profile on destiny.gg", destination: Self.editPage)
             }
 
             Section {
