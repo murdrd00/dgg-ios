@@ -40,6 +40,7 @@ struct RootView: View {
     @State private var showSettings = false
     @State private var chatShown = true
     @State private var card: ChatUserRef?
+    @State private var pollPage: PollPage?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -108,6 +109,14 @@ struct RootView: View {
             SettingsView(vm: vm)
                 .presentationDetents([.large])
         }
+        .sheet(item: $pollPage) { page in
+            SafariSheet(url: page.url)
+                .ignoresSafeArea()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                // Chat above stays live at half height.
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
                 .presentationDetents([.medium, .large])
@@ -118,6 +127,11 @@ struct RootView: View {
     private var chatColumn: some View {
         VStack(spacing: 0) {
             EmbedStrip(vm: vm, onPick: watch, onSettings: { showSettings = true })
+            if let post = vm.shownXPost {
+                XPostCard(post: post, size: vm.chatFontSize) {
+                    if let url = post.url { openURL(url) }
+                }
+            }
             if let pin = vm.shownPin { PinCard(pin: pin, vm: vm, emotes: emotes) }
             PollCard(vm: vm)
             ChatList(vm: vm, emotes: emotes, onLink: follow,
@@ -159,7 +173,10 @@ struct RootView: View {
             return
         }
         let text = word.contains("://") ? word : "https://\(word)"
-        if let url = URL(string: text) { openURL(url) }
+        guard let url = URL(string: text) else { return }
+        // A movie poll opens over the app, with chat still in view.
+        if let page = PollPage.from(url) { pollPage = page; return }
+        openURL(url)
     }
 }
 
@@ -259,6 +276,50 @@ private struct PinHeight: PreferenceKey {
 }
 
 /// Tap to read the whole pin, and the cross hides it, as on the site.
+/// A post on X at the top of chat while it's up, as the site shows when
+/// Destiny posts: who, the post, and a bar running down to when it goes.
+/// Tapping opens the post.
+struct XPostCard: View {
+    let post: XPost
+    let size: CGFloat
+    var onOpen: () -> Void
+    @State private var shownAt = Date()
+
+    var body: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("@\(post.handle) posted on X").font(.caption.weight(.semibold))
+                    Spacer(minLength: 0)
+                    if post.url != nil {
+                        Image(systemName: "arrow.up.forward").font(.caption2.weight(.bold))
+                    }
+                }
+                .foregroundStyle(.secondary)
+                Text(post.text)
+                    .font(.system(size: size))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                    let total = max(1, post.expires.timeIntervalSince(shownAt))
+                    let share = min(max(post.expires.timeIntervalSince(context.date) / total, 0), 1)
+                    GeometryReader { box in
+                        Capsule().fill(Color.primary.opacity(0.35))
+                            .frame(width: box.size.width * share)
+                    }
+                }
+                .frame(height: 3)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.raised)
+        }
+        .buttonStyle(.plain)
+        .id(post.id)
+    }
+}
+
 struct PinCard: View {
     let pin: DisplayLine
     var vm: BigscreenViewModel
