@@ -531,15 +531,106 @@ final class BigscreenViewModel {
 
     private func updateNowPlaying() {
         guard let shown else {
+            followRadio(false)
             nowPlaying.clear()
             return
         }
+        followRadio(shown.platform == .kick && shown.path.lowercased() == DGGRadio.channel)
         let list = switchableEmbeds
         let at = list.firstIndex { $0.ref == selected }
-        nowPlaying.show(title: name(for: shown), subtitle: titles[shown.token] ?? "destiny.gg",
+        let song = radioTrack
+        nowPlaying.show(title: song?.title ?? name(for: shown),
+                        subtitle: song?.artist ?? titles[shown.token] ?? "destiny.gg",
+                        album: song.map { s in
+                            [name(for: shown), s.requestedBy.map { "queued by \($0)" }]
+                                .compactMap { $0 }.joined(separator: " · ")
+                        },
+                        artwork: song == nil ? nil : radioArt,
                         playing: engineActive ? !userPaused : player.timeControlStatus != .paused,
                         canGoNext: at.map { $0 + 1 < list.count } ?? false,
                         canGoBack: at.map { $0 > 0 } ?? false)
+    }
+
+    // MARK: - dggJams songs
+
+    /// The song dggJams is playing where the listener is, which runs behind
+    /// the radio by however late the stream is. Nil off dggJams, or while the
+    /// station is quiet.
+    @ObservationIgnored private var radioTrack: DGGRadio.Track?
+    @ObservationIgnored private var radioArt: UIImage?
+    @ObservationIgnored private var radioArtURL: URL?
+    @ObservationIgnored private var radioFollower: Task<Void, Never>?
+
+    private func followRadio(_ on: Bool) {
+        if on {
+            guard radioFollower == nil else { return }
+            radioFollower = Task { [weak self] in await self?.runRadio() }
+        } else if radioFollower != nil {
+            radioFollower?.cancel()
+            radioFollower = nil
+            radioTrack = nil
+            radioArt = nil
+            radioArtURL = nil
+        }
+    }
+
+    /// How far behind real time the sound is, from the stream's program
+    /// date-times. Kick runs about half a minute behind when they're missing.
+    private var streamLag: TimeInterval {
+        let playhead = engineActive ? autoVolumePlayer.playheadDate : player.currentItem?.currentDate()
+        guard let playhead else { return 30 }
+        return min(max(Date().timeIntervalSince(playhead), 0), 120)
+    }
+
+    private func runRadio() async {
+        // Each change of track and when it happened at the radio; the newest
+        // one old enough to have reached the stream is what's heard.
+        var timeline: [(at: Date, track: DGGRadio.Track?)] = []
+        var lastAsk = Date.distantPast
+        while !Task.isCancelled {
+            if Date().timeIntervalSince(lastAsk) >= 10 {
+                lastAsk = Date()
+                if let state = try? await DGGRadio.state(), !Task.isCancelled {
+                    if timeline.isEmpty { timeline.append((.distantPast, state.previous)) }
+                    if timeline.last?.track?.id != state.current?.id {
+                        timeline.append((state.changedAt ?? Date(), state.current))
+                        timeline = Array(timeline.suffix(4))
+                    }
+                }
+            }
+            let heardUntil = Date().addingTimeInterval(-streamLag)
+            let heard = timeline.last { $0.at <= heardUntil }?.track
+            if heard != radioTrack {
+                radioTrack = heard
+                if heard?.artwork != radioArtURL {
+                    radioArtURL = heard?.artwork
+                    radioArt = nil
+                    updateNowPlaying()
+                    if let url = heard?.artwork {
+                        let image = await Self.radioArtwork(url)
+                        guard !Task.isCancelled, radioArtURL == url else { continue }
+                        radioArt = image
+                    }
+                }
+                updateNowPlaying()
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// YouTube's large cover isn't there for every video; the medium one is.
+    private static func radioArtwork(_ url: URL) async -> UIImage? {
+        var urls = [url]
+        if url.lastPathComponent == "maxresdefault.jpg" {
+            urls.append(url.deletingLastPathComponent().appendingPathComponent("hqdefault.jpg"))
+        }
+        for u in urls {
+            if let (data, resp) = try? await URLSession.shared.data(from: u),
+               (resp as? HTTPURLResponse)?.statusCode == 200, let image = UIImage(data: data) {
+                return image
+            }
+        }
+        return nil
     }
 
     /// A phone call or an alarm stops the audio, and iOS says when to carry on.

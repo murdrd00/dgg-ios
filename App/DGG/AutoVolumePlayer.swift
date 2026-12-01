@@ -32,6 +32,9 @@ final class AutoVolumePlayer: @unchecked Sendable {
     private var loop: Task<Void, Never>?
     private var generation = 0
     private var queued = 0.0
+    /// When the end of the last scheduled segment was captured, from the
+    /// playlist's program date-times.
+    private var scheduledEnd: Date?
     private var paused = false
     private var reportedPlaying = false
     private var pcmFormat: AVAudioFormat?
@@ -61,6 +64,12 @@ final class AutoVolumePlayer: @unchecked Sendable {
 
     private var isRunning: Bool { lock.withLock { loop != nil } }
 
+    /// When what's coming out of the speaker now was captured, for streams
+    /// whose playlists carry program date-times (Kick's do).
+    var playheadDate: Date? {
+        lock.withLock { scheduledEnd?.addingTimeInterval(-queued) }
+    }
+
     /// `cap` is the highest bandwidth to choose; `cushion` starts at the oldest
     /// part the playlist still has, for a reserve against dead spots.
     func start(master: URL, cap: Double, cushion: Bool) {
@@ -79,6 +88,7 @@ final class AutoVolumePlayer: @unchecked Sendable {
             let t = loop
             loop = nil
             queued = 0
+            scheduledEnd = nil
             return t
         }
         task?.cancel()
@@ -116,6 +126,7 @@ final class AutoVolumePlayer: @unchecked Sendable {
     private struct Segment {
         let url: URL
         let duration: Double
+        let date: Date?
     }
 
     private struct MediaPlaylist {
@@ -175,21 +186,30 @@ final class AutoVolumePlayer: @unchecked Sendable {
         var target = 2.0
         var segments: [Segment] = []
         var duration: Double?
+        var date: Date?
         for raw in text.components(separatedBy: "\n") {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
                 first = Int(line.dropFirst(22)) ?? 0
             } else if line.hasPrefix("#EXT-X-TARGETDURATION:") {
                 target = Double(line.dropFirst(22)) ?? target
+            } else if line.hasPrefix("#EXT-X-PROGRAM-DATE-TIME:") {
+                date = Self.programDate(String(line.dropFirst(25)))
             } else if line.hasPrefix("#EXTINF:") {
                 duration = Double(line.dropFirst(8).prefix { $0 != "," })
             } else if !line.isEmpty, !line.hasPrefix("#"), let d = duration,
                       let u = URL(string: line, relativeTo: url)?.absoluteURL {
-                segments.append(Segment(url: u, duration: d))
+                segments.append(Segment(url: u, duration: d, date: date))
                 duration = nil
+                date = nil
             }
         }
         return MediaPlaylist(firstSeq: first, segments: segments, target: target)
+    }
+
+    private static func programDate(_ text: String) -> Date? {
+        let withFraction = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return (try? withFraction.parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text))
     }
 
     private func current(_ gen: Int) -> Bool {
@@ -232,6 +252,7 @@ final class AutoVolumePlayer: @unchecked Sendable {
                     guard current(gen) else { return }
                     let took = Date().timeIntervalSince(began)
                     try play(data, gen: gen)
+                    lock.withLock { scheduledEnd = segment.date?.addingTimeInterval(segment.duration) }
                     next = seq + 1
                     fetched = true
 

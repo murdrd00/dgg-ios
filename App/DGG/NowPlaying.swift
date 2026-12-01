@@ -37,7 +37,10 @@ final class NowPlaying {
     }
 
     /// `canGoNext` and `canGoBack` say whether there's another embed that way.
-    func show(title: String, subtitle: String, playing: Bool, canGoNext: Bool, canGoBack: Bool) {
+    /// `album` is a third line, which CarPlay shows under the other two.
+    /// `artwork` stands in for the app's own picture.
+    func show(title: String, subtitle: String, album: String? = nil, artwork: UIImage? = nil,
+              playing: Bool, canGoNext: Bool, canGoBack: Bool) {
         let center = MPRemoteCommandCenter.shared()
         center.nextTrackCommand.isEnabled = canGoNext
         center.previousTrackCommand.isEnabled = canGoBack
@@ -47,7 +50,12 @@ final class NowPlaying {
             MPNowPlayingInfoPropertyIsLiveStream: true,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
         ]
-        if let art = Self.art { info[MPMediaItemPropertyArtwork] = art }
+        if let album { info[MPMediaItemPropertyAlbumTitle] = album }
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        } else if let art = Self.art {
+            info[MPMediaItemPropertyArtwork] = art
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
