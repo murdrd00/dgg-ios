@@ -89,7 +89,13 @@ enum ChatFormat {
         for (i, word) in words.enumerated() {
             if i > 0 { out.append(ChatText.plain(" ", color)) }
             if emotes.isEmote(word), let look = looks.popFirst() {
-                out.append(ChatText.emote(look, store: emotes))
+                // A little lower than in chat, to sit level with the words
+                // inside a bubble.
+                let e = NSMutableAttributedString(attributedString: ChatText.emote(look, store: emotes))
+                if let a = e.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment {
+                    a.bounds.origin.y -= ChatText.emoteHeight * 0.08
+                }
+                out.append(e)
             } else if ChatText.isLink(word) {
                 let link = NSMutableAttributedString(attributedString: ChatText.link(word))
                 if mine {

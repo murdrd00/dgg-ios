@@ -1459,6 +1459,19 @@ final class BigscreenViewModel {
 
     /// One conversation in full. The site marks it read, as its page does.
     func loadConversation(_ nick: String) async {
+        #if DEBUG
+        // Stage: the site's full history arrives a moment after it opens.
+        if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, nick == "nightowl" {
+            try? await Task.sleep(for: .seconds(1.5))
+            var many: [WhisperBox.Message] = []
+            for i in 0..<30 {
+                let at = Date().addingTimeInterval(-Double(36000 - i * 600))
+                many.append(WhisperBox.Message(text: "older message \(i) PepeLaugh", at: at, mine: i % 3 == 0))
+            }
+            whispers.mergeConversation(nick, many + (whispers.conversations["nightowl"]?.messages ?? []))
+            return
+        }
+        #endif
         guard site.signedIn,
               let path = nick.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return }
         let (data, expired) = await site.get("/api/messages/usr/\(path)/inbox?s=0")

@@ -96,7 +96,16 @@ final class WhisperBox {
         let extra = c.messages.filter { m in
             m.at > newest && !server.contains { $0.text == m.text && $0.mine == m.mine }
         }
-        c.messages = Array((server + extra).sorted { $0.at < $1.at }.suffix(Self.keep))
+        // Keep the ids of messages already here, so they aren't drawn again.
+        var old = c.messages
+        let matched = server.map { m -> Message in
+            guard let i = old.firstIndex(where: { $0.text == m.text && $0.mine == m.mine && abs($0.at.timeIntervalSince(m.at)) < 120 })
+            else { return m }
+            var kept = m
+            kept.id = old.remove(at: i).id
+            return kept
+        }
+        c.messages = Array((matched + extra).sorted { $0.at < $1.at }.suffix(Self.keep))
         c.unread = 0
         conversations[key] = c
         save()
@@ -224,12 +233,19 @@ struct ConversationView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(messages) { m in bubble(m).id(m.id) }
+                // Not lazy: a lazy stack guesses the height of rows it hasn't
+                // drawn, and the guess left it scrolled into empty space.
+                VStack(spacing: 2) {
+                    let all = messages
+                    ForEach(all.indices, id: \.self) { i in
+                        row(all, i).id(all[i].id)
+                    }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
             }
             .defaultScrollAnchor(.bottom)
+            // The full history comes in after it opens: stay on the newest.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             // Tapping the conversation puts the keyboard away, as in chat.
             .simultaneousGesture(TapGesture().onEnded {
@@ -259,18 +275,88 @@ struct ConversationView: View {
         }
     }
 
-    private func bubble(_ m: WhisperBox.Message) -> some View {
-        HStack {
-            if m.mine { Spacer(minLength: 50) }
+    /// A gap this long starts a new run, with the time above it.
+    private static let gap: TimeInterval = 3600
+
+    /// As in Messages: runs from one person sit close, the last has the
+    /// tail, and a long gap puts the time between.
+    @ViewBuilder
+    private func row(_ all: [WhisperBox.Message], _ i: Int) -> some View {
+        let m = all[i]
+        let prev = i > 0 ? all[i - 1] : nil
+        let next = i + 1 < all.count ? all[i + 1] : nil
+        let gapBefore = prev.map { m.at.timeIntervalSince($0.at) > Self.gap } ?? true
+        let gapAfter = next.map { $0.at.timeIntervalSince(m.at) > Self.gap } ?? true
+        let startsRun = gapBefore || prev?.mine != m.mine
+        let endsRun = gapAfter || next?.mine != m.mine
+        VStack(spacing: 0) {
+            if gapBefore {
+                Text(m.at, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, i == 0 ? 0 : 14).padding(.bottom, 6)
+            }
+            bubble(m, tail: endsRun)
+                .padding(.top, startsRun && !gapBefore ? 8 : 0)
+        }
+    }
+
+    private func bubble(_ m: WhisperBox.Message, tail: Bool) -> some View {
+        HStack(spacing: 0) {
+            if m.mine { Spacer(minLength: 60) }
             WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation, size: vm.chatFontSize) {
                 ChatFormat.whisper(m.text, from: m.mine ? (vm.accountName ?? "") : nick, mine: m.mine, emotes: emotes)
             }, onLink: onLink)
                 // Line height leaves its slack above the words, so less on top.
-                .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 10)
-                .foregroundStyle(m.mine ? Color.white : Color.primary)
-                .background(m.mine ? Color.dggBlue : Color.raised, in: .rect(cornerRadius: 16))
-            if !m.mine { Spacer(minLength: 50) }
+                // The tail's side is wider by what the tail takes.
+                .padding(.top, 6).padding(.bottom, 9)
+                .padding(.leading, m.mine ? 13 : 13 + Bubble.tail)
+                .padding(.trailing, m.mine ? 13 + Bubble.tail : 13)
+                .background(Bubble(mine: m.mine, tail: tail).fill(m.mine ? Color.dggBlue : Color(uiColor: .systemGray5)))
+            if !m.mine { Spacer(minLength: 60) }
         }
+    }
+}
+
+/// A message bubble with a tail curling out of its bottom corner on the
+/// sender's side.
+struct Bubble: Shape {
+    var mine: Bool
+    var tail: Bool
+    /// Room the tail takes beside the bubble.
+    static let tail: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        var body = rect
+        if mine { body.size.width -= Self.tail } else { body.origin.x += Self.tail; body.size.width -= Self.tail }
+        let r = min(18, body.height / 2)
+        guard tail else { return Path(roundedRect: body, cornerRadius: r, style: .continuous) }
+        // The corner on the tail's side tucks in, and the tail grows out of it.
+        let corner = min(5, r)
+        let p = UnevenRoundedRectangle(
+            topLeadingRadius: r,
+            bottomLeadingRadius: mine ? r : corner,
+            bottomTrailingRadius: mine ? corner : r,
+            topTrailingRadius: r,
+            style: .continuous).path(in: body)
+        // Drawn for the right side, then flipped for the left.
+        let x = body.maxX, y = body.maxY
+        var t = Path()
+        t.move(to: CGPoint(x: x, y: y - 14))
+        t.addCurve(to: CGPoint(x: x + Self.tail, y: y),
+                   control1: CGPoint(x: x, y: y - 5),
+                   control2: CGPoint(x: x + 2, y: y - 1))
+        t.addCurve(to: CGPoint(x: x - 12, y: y - 2),
+                   control1: CGPoint(x: x - 2, y: y + 1),
+                   control2: CGPoint(x: x - 8, y: y))
+        t.addLine(to: CGPoint(x: x - 12, y: y - 14))
+        t.closeSubpath()
+        if !mine {
+            t = t.applying(CGAffineTransform(translationX: rect.minX + rect.maxX, y: 0).scaledBy(x: -1, y: 1))
+        }
+        // Joined, not just added: flipped, the tail winds the other way and
+        // would cut a notch where it overlaps.
+        return p.union(t)
     }
 }
 
