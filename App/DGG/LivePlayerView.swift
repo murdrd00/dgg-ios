@@ -123,21 +123,26 @@ struct LatencyBadge: View {
 
     // Held in state so chat redraws of the parent don't restart the timer.
     @State private var tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-    @State private var label = "–"
+    /// Nothing until there's a reading: some streams never give one.
+    @State private var label: String?
 
     var body: some View {
-        Text(label)
-            // Reads like the connected count at the top of chat.
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(.black.opacity(0.5), in: .capsule)
+        ZStack {
+            if let label {
+                Text(label)
+                    // Reads like the connected count at the top of chat.
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.5), in: .capsule)
+            }
+        }
             .onReceive(tick) { now in
                 guard player.timeControlStatus == .playing,
                       let frame = player.currentItem?.currentDate() else {
-                    label = "–"
+                    label = nil
                     return
                 }
                 label = String(format: "%.1fs", max(0, now.timeIntervalSince(frame)))
