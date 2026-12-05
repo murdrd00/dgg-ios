@@ -11,7 +11,7 @@ enum ChatFormat {
 
         switch item {
         case .combo(_, let emote, let count, _):
-            out.append(ChatText.plain("\(emote) x\(count)", .label, bold: true))
+            out.append(ChatText.plain("\(emote) x\(count)", ChatText.ink, bold: true))
             return out
 
         case .message(let dl):
@@ -27,21 +27,21 @@ enum ChatFormat {
             } else if continued {
                 out.append(ChatText.plain("> ", .tertiaryLabel))
             } else {
-                if dl.whisper == .sent { out.append(ChatText.plain("to ", .secondaryLabel)) }
+                if dl.whisper == .sent { out.append(ChatText.plain("to ", ChatText.inkDim)) }
                 for url in dl.style.badges {
                     if let img = emotes.badge(url) {
                         out.append(ChatText.attachment(img, height: ChatText.size * 1.15))
                         out.append(ChatText.plain(" ", .clear))
                     }
                 }
-                if let icon = dl.icon { out.append(ChatText.plain(icon + " ", .label)) }
+                if let icon = dl.icon { out.append(ChatText.plain(icon + " ", ChatText.ink)) }
                 out.append(dl.style.rainbow
                            ? ChatText.rainbowNick(dl.line.nick)
                            : ChatText.plain(dl.line.nick,
                                             ChatText.uiColor(hex: dl.style.colorHex),
                                             bold: true))
                 out.append(ChatText.plain(dl.whisper == .received ? " whispered: " : action ? " " : ": ",
-                                          .secondaryLabel))
+                                          ChatText.inkDim))
             }
             // Everything up to the message opens the user card when tapped.
             out.addAttribute(.chatUser, value: dl.line.nick,
@@ -52,7 +52,7 @@ enum ChatFormat {
             // Greentext is a perk: subscribers and staff only, as on the site.
             let green = text.hasPrefix(">")
                 && !Set(dl.line.features).isDisjoint(with: ["subscriber", "moderator", "protected", "admin"])
-            let textColor = green ? ChatText.greentext : UIColor.label
+            let textColor = green ? ChatText.greentext : ChatText.ink
             // Every emote in the message at once: how each is drawn can depend
             // on the others beside it.
             var looks = emotes.looks(EmoteContext(
@@ -79,10 +79,12 @@ enum ChatFormat {
     static func whisper(_ text: String, from nick: String, mine: Bool,
                         emotes: EmoteImageStore) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        // Greentext, as in chat; a paler green on your blue.
+        // Greentext, as in chat; a paler green on your blue. On a theme's
+        // bubble, its page colour, which always stands out from its accent.
+        let onMine = Look.theme?.bg ?? .white
         let color: UIColor = text.hasPrefix(">")
-            ? (mine ? UIColor(red: 0.75, green: 1, blue: 0.6, alpha: 1) : ChatText.greentext)
-            : (mine ? .white : .label)
+            ? (mine ? (Look.theme == nil ? UIColor(red: 0.75, green: 1, blue: 0.6, alpha: 1) : onMine) : ChatText.greentext)
+            : (mine ? onMine : ChatText.ink)
         let words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         var looks = emotes.looks(EmoteContext(username: nick, flairs: [], previousUsername: nil,
                                               emotes: words.filter(emotes.isEmote)))[...]
@@ -100,7 +102,7 @@ enum ChatFormat {
                 let link = NSMutableAttributedString(attributedString: ChatText.link(word))
                 if mine {
                     let all = NSRange(location: 0, length: link.length)
-                    link.addAttributes([.foregroundColor: UIColor.white, .underlineColor: UIColor.white], range: all)
+                    link.addAttributes([.foregroundColor: onMine, .underlineColor: onMine], range: all)
                 }
                 out.append(link)
             } else {

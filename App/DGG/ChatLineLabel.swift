@@ -326,7 +326,7 @@ enum ChatText {
 
     /// Tapping one is handled by `ChatCell`, which finds this attribute.
     static func link(_ s: String) -> NSAttributedString {
-        let color = UIColor { $0.userInterfaceStyle == .dark
+        let color = Look.theme?.action ?? UIColor { $0.userInterfaceStyle == .dark
             ? UIColor(red: 0.42, green: 0.72, blue: 1, alpha: 1)
             : UIColor(red: 0.04, green: 0.38, blue: 0.75, alpha: 1) }
         return NSAttributedString(string: s, attributes: [
@@ -365,22 +365,31 @@ enum ChatText {
         }
     }
 
-    /// Glorp's look profile's colour for lines that mention you. It's picked
-    /// for a dark page, so light mode keeps its own pale one.
-    static var glorpMention: UIColor?
+    /// Glorp's look profile's colour for lines that mention you. Picked with
+    /// its theme; with no theme it's for a dark page, so light mode keeps its
+    /// own pale one.
+    nonisolated(unsafe) static var glorpMention: UIColor?
 
-    /// The site's `$color-chat-highlight`, with a pale match for light mode.
-    static let highlight = UIColor { $0.userInterfaceStyle == .dark
-        ? glorpMention ?? UIColor(red: 0x06 / 255, green: 0x26 / 255, blue: 0x3e / 255, alpha: 1)
-        : UIColor(red: 0.83, green: 0.92, blue: 0.99, alpha: 1) }
+    /// The site's `$color-chat-highlight`, with a pale match for light mode,
+    /// or the theme's.
+    static let highlight = UIColor {
+        if let theme = Look.theme { return glorpMention ?? theme.mention }
+        return $0.userInterfaceStyle == .dark
+            ? glorpMention ?? UIColor(red: 0x06 / 255, green: 0x26 / 255, blue: 0x3e / 255, alpha: 1)
+            : UIColor(red: 0.83, green: 0.92, blue: 0.99, alpha: 1)
+    }
+
+    /// Chat's words, and the quieter parts around them.
+    static var ink: UIColor { Look.theme?.text ?? .label }
+    static var inkDim: UIColor { Look.theme?.dim ?? .secondaryLabel }
 
     static func uiColor(hex: String?) -> UIColor {
         guard var h = hex?.trimmingCharacters(in: .whitespaces), !h.isEmpty else {
-            return UIColor.label.withAlphaComponent(0.78)
+            return ink.withAlphaComponent(0.78)
         }
         if h.hasPrefix("#") { h.removeFirst() }
         guard h.count == 6, let v = UInt32(h, radix: 16) else {
-            return UIColor.label.withAlphaComponent(0.78)
+            return ink.withAlphaComponent(0.78)
         }
         return readable(UIColor(red: CGFloat((v >> 16) & 0xFF) / 255,
                                 green: CGFloat((v >> 8) & 0xFF) / 255,

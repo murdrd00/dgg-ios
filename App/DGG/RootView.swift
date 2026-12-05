@@ -13,20 +13,18 @@ struct DGGApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
-                    // The light blue from the icon, deeper on a light page.
-                    ? UIColor(red: 0.36, green: 0.68, blue: 0.95, alpha: 1)
-                    : UIColor(red: 0.05, green: 0.42, blue: 0.78, alpha: 1) }))
         }
     }
 }
 
 extension Color {
-    /// The page behind chat.
-    static let page = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 0.06, alpha: 1) : .systemBackground })
+    /// The page behind chat: the theme's, or near-black in dark mode.
+    static var page: Color {
+        Color(uiColor: Look.theme?.bg ?? UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(white: 0.06, alpha: 1) : .systemBackground })
+    }
     /// Pills, cards and fields, a step off the page in either mode.
-    static let raised = Color.primary.opacity(0.08)
+    static var raised: Color { Look.theme.map { Color(uiColor: $0.raised) } ?? Color.primary.opacity(0.08) }
 }
 
 /// Who the user card is open for.
@@ -115,9 +113,13 @@ struct RootView: View {
         }
         .onReceive(catalogs) { _ in refreshCatalogs() }
         .sheet(isPresented: $showSettings) {
+            // Each sheet takes the theme itself: one already open doesn't
+            // follow a change of light or dark from the screen behind it.
             SettingsView(vm: vm)
                 .presentationDetents([.large])
+                .glorpLook(vm.glorp.theme)
         }
+        .onChange(of: vm.glorp.theme?.id, initial: true) { Look.paintWindows() }
         .webSheet($webPage)
         .sheet(isPresented: Bindable(vm).whispersShown) {
             WhispersView(vm: vm, emotes: emotes, onLink: { word in
@@ -128,12 +130,15 @@ struct RootView: View {
                     follow(word)
                 }
             }, startWith: vm.whispersStart)
+            .glorpLook(vm.glorp.theme)
         }
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .glorpLook(vm.glorp.theme)
         }
+        .glorpLook(vm.glorp.theme)
     }
 
     /// Which side the camera is on in landscape, where the safe area is the
@@ -214,10 +219,28 @@ struct RootView: View {
         let env = ProcessInfo.processInfo.environment
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
         if env["DGG_TEST_POLL"] != nil { vm.runFakePoll() }
+        if let theme = env["DGG_TEST_THEME"] { vm.glorp.pretendTheme(theme) }
+        // "Glorp>AerithLight": Settings open in one, then the other a moment later.
+        if let pair = env["DGG_TEST_THEME_SWITCH"]?.split(separator: ">").map(String.init), pair.count == 2 {
+            vm.glorp.pretendTheme(pair[0])
+            showSettings = env["DGG_TEST_BEHIND"] == nil
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                vm.glorp.pretendTheme(pair[1])
+            }
+        }
         if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
         if let host = env["DGG_TEST_PRIMETIME"].flatMap({ EmbedRef.scan($0).first }) { vm.runFakePrimetime(host) }
         if let ref = env["DGG_TEST_WATCH"].flatMap({ EmbedRef.scan($0).first }) { watch(ref) }
         if let page = env["DGG_TEST_WEB"].flatMap(URL.init(string:)) { webPage = WebPage(url: page) }
+        // A made-up conversation, opened. Kept out of the saved inbox's way
+        // only by never being run outside a simulator.
+        if let nick = env["DGG_TEST_WHISPERS"] {
+            vm.whispers.add("hey, are you watching?", with: nick, mine: false, at: Date().addingTimeInterval(-90))
+            vm.whispers.add("yeah >this stream is great", with: nick, mine: true, at: Date().addingTimeInterval(-60))
+            vm.whispers.add("https://destiny.gg nice", with: nick, mine: false)
+            vm.openWhispers(with: env["DGG_TEST_WHISPERS_LIST"] == nil ? nick : nil)
+        }
     }
     #endif
 
@@ -418,7 +441,7 @@ struct PinCard: View {
     private var collapsed: CGFloat { (vm.chatFontSize * 1.62).rounded() * 2 }
 
     private var text: NSAttributedString {
-        cache.string(id: pin.id, generation: emotes.generation, size: vm.chatFontSize) {
+        cache.string(id: pin.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
             ChatFormat.attributed(.message(pin), emotes: emotes)
         }
     }
@@ -875,6 +898,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 Section {
                     if vm.signedIn || vm.accountName != nil {
                         // One row: the card, the account and signing out are inside.
@@ -908,7 +932,14 @@ struct SettingsView: View {
                 Section {
                     if let nick = vm.glorp.nick {
                         LabeledContent("Syncing as", value: nick)
-                        Button("Sync Now") { Task { await vm.glorp.sync() } }
+                        Button { Task { await vm.glorp.sync() } } label: {
+                            HStack {
+                                Text(vm.glorp.syncing ? "Syncing…" : "Sync Now")
+                                Spacer()
+                                if vm.glorp.syncing { ProgressView() }
+                            }
+                        }
+                        .disabled(vm.glorp.syncing)
                         Button("Disconnect", role: .destructive) { Task { await vm.glorp.disconnect() } }
                     } else if vm.glorp.signInURL != nil {
                         HStack {
@@ -926,8 +957,23 @@ struct SettingsView: View {
                 } header: {
                     Text("Glorp sync")
                 } footer: {
-                    Text("Name icons, hidden phrases and flairs, stream rules, mention and greentext colours and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                    Text("Name icons, hidden phrases and flairs, stream rules, your phone's theme and colours, and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                         + (vm.glorp.nick == nil ? "" : "\n\nEach setting goes whichever way it last changed: change it here and it goes to Glorp, change it in Glorp and it comes here. This syncs by itself every 5 minutes and after a change.")
                          + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
+                }
+
+                Section {
+                    Picker("Theme", selection: Binding(
+                        get: { vm.glorp.theme?.id ?? "Destiny" },
+                        set: { vm.glorp.themeName = $0 })) {
+                        ForEach(GlorpTheme.choices, id: \.id) { Text($0.label).tag($0.id) }
+                    }
+                    // The menu button keeps the tint it was made with otherwise.
+                    .id(vm.glorp.theme?.id)
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Themes from Glorp, by StrawWaffle. With Glorp sync on, this is Glorp's Phone and tablet look, so it changes there too.")
                 }
 
                 Section {
@@ -980,7 +1026,10 @@ Text("Video past the camera runs the picture under the Dynamic Island in landsca
                 } footer: {
                     Text("Unofficial fan app by murdrd. Glorp sync by StrawWaffle, github.com/StrawWaffle/glorp.")
                 }
+                }
+                .listRowBackground(vm.glorp.theme.map { Color(uiColor: $0.surface) })
             }
+            .themedForm(vm.glorp.theme)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $siteSignIn) {
@@ -1000,5 +1049,8 @@ Text("Video past the camera runs the picture under the Dynamic Island in landsca
                 }
             }
         }
+        // Here as well as on the sheet, so the tint follows a theme picked
+        // while the sheet is open.
+        .glorpLook(vm.glorp.theme)
     }
 }

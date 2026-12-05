@@ -24,6 +24,8 @@ final class GlorpSync {
     private(set) var nick: String? = UserDefaults.standard.string(forKey: Key.nick)
     /// The last sync's outcome, for Settings.
     private(set) var status: String?
+    /// A sync is under way, for Settings' spinner.
+    private(set) var syncing = false
     /// The sign-in page, while waiting for it to finish.
     private(set) var signInURL: URL?
 
@@ -40,6 +42,18 @@ final class GlorpSync {
     /// lines that mention you, and greentext's colour.
     private(set) var mentionColor: String?
     private(set) var greentextColor: String?
+    /// The theme picked in Settings or in Glorp, by Glorp's name for it, or
+    /// nil if none ever was. With sync on it goes both ways as the phone's
+    /// look profile's theme, which the Glorp app uses too.
+    var themeName: String? = UserDefaults.standard.string(forKey: Key.themeName) {
+        didSet {
+            guard themeName != oldValue else { return }
+            UserDefaults.standard.set(themeName, forKey: Key.themeName)
+            restyle()
+        }
+    }
+    /// The Glorp theme for the whole app, or nil for the app's own look.
+    private(set) var theme: GlorpTheme?
     /// Goes up when those change, so drawn lines are drawn again.
     private(set) var looks = 0
 
@@ -59,7 +73,7 @@ final class GlorpSync {
     private enum Key {
         static let nick = "glorp.nick", snapshot = "glorp.snapshot"
         static let icons = "glorp.icons", flairs = "glorp.flairs", phrases = "glorp.phrases"
-        static let shown = "glorp.shown"
+        static let shown = "glorp.shown", themeName = "glorp.themeName"
     }
     private static let every: TimeInterval = 5 * 60, retry: TimeInterval = 60
 
@@ -71,6 +85,7 @@ final class GlorpSync {
         traps = hiddenPhrases.compactMap(Trap.init)
         if let data = d.data(forKey: Key.shown),
            case .object(let o)? = try? JSONDecoder().decode(JSON.self, from: data) { show(o) }
+        restyle()
     }
 
     var connected: Bool { nick != nil }
@@ -112,8 +127,21 @@ final class GlorpSync {
 
     private var due: Bool {
         guard connected else { return false }
+        let here = current(), was = snapshot()
         return Date().timeIntervalSince(lastRun) > Self.every
-            || current()["otherStreams"] != snapshot()["otherStreams"]?.value
+            || here["otherStreams"] != was["otherStreams"]?.value
+            || Self.themeKey(was).map { here[$0] != nil && here[$0] != was[$0]?.value } ?? false
+    }
+
+    /// Where the phone's theme is kept: its look profile once Glorp has
+    /// profiles, the older shared `theme` before then, and nowhere if the
+    /// profile was deleted.
+    private static func themeKey(_ s: Stamped) -> String? {
+        guard case .array(let list)? = s["profiles"]?.value else { return "theme" }
+        let listed = list.contains {
+            if case .object(let o) = $0 { o["id"] == .string(profile) } else { false }
+        }
+        return listed ? "look.\(profile).theme" : nil
     }
 
     // MARK: - Connecting
@@ -209,12 +237,14 @@ final class GlorpSync {
     private func current() -> [String: JSON] {
         let was = snapshot()["otherStreams"]?.value
         let other: JSON = darkens() ? (was == .string("Hide") ? .string("Hide") : .string("Dim")) : .string("Show")
-        return [
+        var mine: [String: JSON] = [
             "otherStreams": other,
             "nameIcons": .object(nameIcons.mapValues(JSON.string)),
             "hiddenPhrases": .array(hiddenPhrases.map(JSON.string)),
             "hiddenFlairs": .array(hiddenFlairs.sorted().map(JSON.string)),
         ]
+        if let name = themeName, let key = Self.themeKey(snapshot()) { mine[key] = .string(name) }
+        return mine
     }
 
     private func take(_ key: String, _ value: JSON) {
@@ -273,9 +303,13 @@ final class GlorpSync {
     private func keep(_ merged: Stamped) {
         let here = current()
         for (k, vt) in merged where here[k] != nil && here[k] != vt.value { take(k, vt.value) }
+        // Taken even when never picked here, so a theme from Glorp arrives.
+        if let key = Self.themeKey(merged), case .string(let s)? = merged[key]?.value, s != themeName {
+            themeName = s
+        }
         UserDefaults.standard.set(try? JSONEncoder().encode(Self.encode(merged)), forKey: Key.snapshot)
         let look = "look.\(Self.profile)."
-        let shown = merged.filter { $0.key == "streamRules" || $0.key.hasPrefix(look) }.mapValues(\.value)
+        let shown = merged.filter { $0.key == "streamRules" || $0.key == "theme" || $0.key.hasPrefix(look) }.mapValues(\.value)
         show(shown)
         UserDefaults.standard.set(try? JSONEncoder().encode(JSON.object(shown)), forKey: Key.shown)
     }
@@ -303,16 +337,41 @@ final class GlorpSync {
         guard mention != mentionColor || green != greentextColor else { return }
         mentionColor = mention
         greentextColor = green
-        ChatText.greentext = ChatText.readable(green.map { ChatText.uiColor(hex: $0) } ?? ChatText.siteGreentext)
-        ChatText.glorpMention = mention.map { ChatText.uiColor(hex: $0) }
+        restyle()
+    }
+
+    /// Puts the theme and the profile's colours where chat draws from.
+    private func restyle() {
+        let look = GlorpTheme.named(themeName)
+        theme = look
+        Look.theme = look
+        ChatText.greentext = greentextColor.map { ChatText.uiColor(hex: $0) }
+            ?? look?.green ?? ChatText.readable(ChatText.siteGreentext)
+        ChatText.glorpMention = mentionColor.map { ChatText.uiColor(hex: $0) }
         looks += 1
     }
+
+    #if DEBUG
+    /// Dev hook: a theme as if it had come from Glorp.
+    func pretendTheme(_ id: String) { themeName = id }
+    #endif
 
     private static func hex(_ s: String) -> String? {
         s.wholeMatch(of: /#[0-9a-fA-F]{6}/) != nil ? s.lowercased() : nil
     }
 
     func sync() async {
+        guard !syncing else { return }
+        syncing = true
+        let started = Date()
+        await run()
+        // Long enough to see, or a quick one would only flicker.
+        let left = 0.6 - Date().timeIntervalSince(started)
+        if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+        syncing = false
+    }
+
+    private func run() async {
         guard let token = Token.load() else { return }
         let at = Date()
         lastRun = at
@@ -349,10 +408,24 @@ final class GlorpSync {
                 guard (200..<300).contains(status) else { throw SyncError("the server answered \(status)") }
                 break
             }
-            status = "Synced"
+            // Which way things went: settings take whichever side changed
+            // them last.
+            let got = mine.keys.filter { merged[$0]?.value != mine[$0]?.value }.count
+            let sent = merged.keys.filter { merged[$0]?.value != theirs.settings[$0]?.value }.count
+            status = "Synced at \(at.formatted(date: .omitted, time: .shortened)). " + Self.moved(got: got, sent: sent)
         } catch {
             lastRun = at.addingTimeInterval(-Self.every + Self.retry)
             status = "Couldn't sync: \((error as? SyncError)?.text ?? "no connection")"
+        }
+    }
+
+    static func moved(got: Int, sent: Int) -> String {
+        func settings(_ n: Int) -> String { n == 1 ? "1 setting" : "\(n) settings" }
+        switch (got, sent) {
+        case (0, 0): return "Everything was already the same."
+        case (_, 0): return "\(settings(got)) came from Glorp."
+        case (0, _): return "\(settings(sent)) went to Glorp."
+        default: return "\(settings(got)) came from Glorp and \(sent) went to it."
         }
     }
 

@@ -95,8 +95,10 @@ final class ChatCell: UITableViewCell {
               dimmed: Bool, highlighted: Bool, stream: UIColor? = nil) {
         box.isHidden = true
         megaphone.isHidden = true
-        bar.isHidden = stream == nil
-        bar.backgroundColor = stream?.cgColor
+        // Glorp's themes mark a mention with a bar of their own.
+        let edge = stream ?? (highlighted ? Look.theme?.mentionBar : nil)
+        bar.isHidden = edge == nil
+        bar.backgroundColor = edge?.cgColor
         bar.frame = CGRect(x: 0, y: 0, width: 3, height: contentView.bounds.height)
         text.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
@@ -174,6 +176,7 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
     private var generation = -1
     private var fontSize = 0.0
     private var rowStyle = 0
+    private var looks = 0
 
     init(vm: BigscreenViewModel, emotes: EmoteImageStore, onLink: @escaping (String) -> Void,
          onUser: @escaping (String) -> Void) {
@@ -274,8 +277,10 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
         // model, which caps them, and arrive together on coming back.
         guard UIApplication.shared.applicationState != .background else { return }
         if following, !touching { vm.flush() }
-        if generation != emotes.generation || fontSize != vm.chatFontSize || rowStyle != vm.rowStyle {
+        if generation != emotes.generation || fontSize != vm.chatFontSize || rowStyle != vm.rowStyle
+            || looks != vm.glorp.looks {
             generation = emotes.generation
+            looks = vm.glorp.looks
             fontSize = vm.chatFontSize
             rowStyle = vm.rowStyle
             ChatText.size = fontSize
