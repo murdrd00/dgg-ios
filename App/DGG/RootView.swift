@@ -54,25 +54,30 @@ struct RootView: View {
             let landscape = box.size.width > box.size.height
             // Audio only has no picture to sit beside, so chat keeps the full width.
             let sideBySide = landscape && !vm.audioMode
-            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0))
-                                    : AnyLayout(VStackLayout(spacing: 0))
-            layout {
-                // `streamURL` alone means the test stream hook, with nothing selected.
-                if vm.audioMode, vm.selected != nil {
-                    AudioBar(vm: vm, onClose: close)
-                } else if vm.selected != nil || vm.streamURL != nil {
-                    PlayerArea(vm: vm, landscape: sideBySide, chatShown: $chatShown, onClose: close)
-                        .aspectRatio(sideBySide ? nil : 16 / 9, contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: sideBySide ? .infinity : nil)
-                        // Up to the screen edge, past the island, in landscape.
-                        .ignoresSafeArea(.container, edges: sideBySide ? [.leading, .vertical] : [])
-                }
-                if !sideBySide || chatShown || vm.selected == nil {
+            if sideBySide {
+                sideBySideLayout(box)
+            } else {
+                VStack(spacing: 0) {
+                    // `streamURL` alone means the test stream hook, with nothing selected.
+                    if vm.audioMode, vm.selected != nil {
+                        AudioBar(vm: vm, onClose: close)
+                    } else if vm.selected != nil || vm.streamURL != nil {
+                        PlayerArea(vm: vm, landscape: false, chatShown: $chatShown, onClose: close)
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .frame(maxWidth: .infinity)
+                    }
                     chatColumn
-                        .frame(width: sideBySide && vm.selected != nil ? min(320, box.size.width * 0.38) : nil)
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            // Turning end over end leaves the size as it was, so nothing else says.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(50))
+                cameraOnLeft = Self.cameraIsOnLeft
+            }
+        }
+        .onAppear { cameraOnLeft = Self.cameraIsOnLeft }
         .background(Color.page.ignoresSafeArea())
         .task {
             ChatText.size = vm.chatFontSize
@@ -109,11 +114,64 @@ struct RootView: View {
                 .presentationDetents([.large])
         }
         .webSheet($webPage)
+        .sheet(isPresented: Bindable(vm).whispersShown) {
+            WhispersView(vm: vm, startWith: vm.whispersStart)
+        }
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+    }
+
+    /// Which side the camera is on in landscape, where the safe area is the
+    /// same on both sides and so can't tell.
+    @State private var cameraOnLeft = true
+
+    private static var cameraIsOnLeft: Bool {
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        return scene?.effectiveGeometry.interfaceOrientation != .landscapeLeft
+    }
+
+    /// Landscape: the picture as tall as the screen lets it be, and chat in
+    /// whatever width that leaves, down to a minimum. The safe area is only
+    /// kept on the camera's side; the other side has nothing in the way but
+    /// the rounded corner.
+    @ViewBuilder
+    private func sideBySideLayout(_ box: GeometryProxy) -> some View {
+        let inset = box.safeAreaInsets
+        let fullWidth = box.size.width + inset.leading + inset.trailing
+        let fullHeight = box.size.height + inset.top + inset.bottom
+        // A phone's landscape safe area is the camera's width on both sides.
+        let camera = max(inset.leading, inset.trailing)
+        let corner: CGFloat = camera > 0 ? 16 : 0
+        let hasPicture = vm.selected != nil || vm.streamURL != nil
+        let showsChat = chatShown || !hasPicture
+        // The picture is on the left, chat on the right.
+        let left: CGFloat = cameraOnLeft ? (vm.pastCamera ? 0 : camera) : 0
+        let right: CGFloat = showsChat ? (cameraOnLeft ? corner : camera)
+                                       : (cameraOnLeft || vm.pastCamera ? 0 : camera)
+        let room = fullWidth - left - right
+        let regular = box.size.width >= 1000
+        let minChat: CGFloat = regular ? 360 : 300
+        let picture = !hasPicture ? 0 : showsChat ? min(fullHeight * 16 / 9, room - minChat) : room
+        HStack(spacing: 0) {
+            if hasPicture {
+                PlayerArea(vm: vm, landscape: true, chatShown: $chatShown, onClose: close)
+                    .frame(width: picture)
+                    .clipped()
+                    .ignoresSafeArea(.container, edges: .vertical)
+            }
+            if showsChat {
+                chatColumn.frame(width: room - picture)
+            }
+        }
+        .padding(.leading, left)
+        .padding(.trailing, right)
+        .ignoresSafeArea(.container, edges: .horizontal)
+        // On an iPad the clock would sit on the picture's buttons.
+        .statusBarHidden(hasPicture)
+        .animation(.snappy(duration: 0.25), value: showsChat)
     }
 
     private var chatColumn: some View {
@@ -145,6 +203,8 @@ struct RootView: View {
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
         if env["DGG_TEST_POLL"] != nil { vm.runFakePoll() }
         if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
+        if let host = env["DGG_TEST_PRIMETIME"].flatMap({ EmbedRef.scan($0).first }) { vm.runFakePrimetime(host) }
+        if let ref = env["DGG_TEST_WATCH"].flatMap({ EmbedRef.scan($0).first }) { watch(ref) }
         if let page = env["DGG_TEST_WEB"].flatMap(URL.init(string:)) { webPage = WebPage(url: page) }
     }
     #endif
@@ -215,6 +275,23 @@ struct EmbedStrip: View {
                 }
             }
             ConnectionBadge(vm: vm)
+            Button { vm.openWhispers() } label: {
+                Image(systemName: "envelope.fill")
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .frame(width: 30, height: 34)
+                    .overlay(alignment: .topTrailing) {
+                        if vm.whispers.unread > 0 {
+                            Text("\(min(vm.whispers.unread, 99))")
+                                .font(.system(size: 10, weight: .bold)).monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(.red, in: .capsule)
+                                .offset(x: 4, y: 2)
+                        }
+                    }
+            }
+            .accessibilityLabel(vm.whispers.unread > 0 ? "Whispers, \(vm.whispers.unread) unread" : "Whispers")
             Button(action: onSettings) {
                 Image(systemName: "gearshape.fill")
                     .foregroundStyle(Color.primary.opacity(0.65))
@@ -601,7 +678,7 @@ struct Composer: View {
                 field
             } else {
                 Button(action: onSignIn) {
-                    Text(vm.hasLoginKey ? vm.accountLabel : "Sign in to chat")
+                    Text(vm.signedIn ? vm.accountLabel : "Sign in to chat")
                         .font(.footnote.weight(.medium))
                         .frame(maxWidth: .infinity).frame(height: 38)
                 }
@@ -771,6 +848,8 @@ struct SettingsView: View {
     @Bindable var vm: BigscreenViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
+    @State private var glorpPage: WebPage?
+    @State private var siteSignIn = false
 
     private static let keyPage = URL(string: "https://www.destiny.gg/profile/developer")!
 
@@ -782,7 +861,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    if vm.hasLoginKey || vm.accountName != nil {
+                    if vm.signedIn || vm.accountName != nil {
                         // One row: the card, the account and signing out are inside.
                         NavigationLink {
                             ProfileView(vm: vm)
@@ -790,22 +869,50 @@ struct SettingsView: View {
                             LabeledContent("Profile", value: vm.accountLabel)
                         }
                     } else {
-                        SecureField("Login Key", text: $key)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Sign in") {
-                            vm.setLoginKey(key)
-                            key = ""
+                        Button("Sign in on destiny.gg") { siteSignIn = true }
+                        DisclosureGroup("Use a Login Key instead") {
+                            SecureField("Login Key", text: $key)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button("Sign in with Key") {
+                                vm.setLoginKey(key)
+                                key = ""
+                            }
+                            .disabled(key.isEmpty)
+                            WebLink("Get a Login Key", destination: Self.keyPage)
                         }
-                        .disabled(key.isEmpty)
-                        WebLink("Get a Login Key", destination: Self.keyPage)
                     }
                 } header: {
                     Text("Account")
                 } footer: {
-                    if !(vm.hasLoginKey || vm.accountName != nil) {
-                        Text("From destiny.gg, under Profile then Developer. Kept in the Keychain.")
+                    if !(vm.signedIn || vm.accountName != nil) {
+                        Text("Signs in on the site's own page, so whispers come from your destiny.gg inbox. Kept in the Keychain.")
                     }
+                }
+
+                Section {
+                    if let nick = vm.glorp.nick {
+                        LabeledContent("Syncing as", value: nick)
+                        Button("Sync Now") { Task { await vm.glorp.sync() } }
+                        Button("Disconnect", role: .destructive) { Task { await vm.glorp.disconnect() } }
+                    } else if vm.glorp.signInURL != nil {
+                        HStack {
+                            Text("Waiting for destiny.gg")
+                            Spacer()
+                            ProgressView()
+                        }
+                        Button("Cancel", role: .cancel) { vm.glorp.cancelConnect() }
+                    } else {
+                        Button("Connect") {
+                            vm.glorp.connect()
+                            glorpPage = vm.glorp.signInURL.map { WebPage(url: $0) }
+                        }
+                    }
+                } header: {
+                    Text("Glorp sync")
+                } footer: {
+                    Text("Name icons, hidden phrases, hidden flairs and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                         + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
                 }
 
                 Section("Chat") {
@@ -817,6 +924,9 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Toggle("Video past the camera", isOn: $vm.pastCamera)
+                    }
                     Toggle("Latency counter", isOn: $vm.latencyShown)
                     Toggle("Keep playing in the background", isOn: $vm.backgroundAudio)
                     Toggle("Picture in Picture on leaving", isOn: $vm.pipOnLeave)
@@ -827,7 +937,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Streams")
                 } footer: {
-Text("Minimize latency is Kick only. Extra buffer plays about 20 seconds behind on mobile data to ride out dead spots. Auto volume is Kick and Twitch.")
+Text("Video past the camera runs the picture under the Dynamic Island in landscape. Minimize latency is Kick only. Extra buffer plays about 20 seconds behind on mobile data to ride out dead spots. Auto volume is Kick and Twitch.")
                 }
 
                 if !vm.ignored.isEmpty {
@@ -843,12 +953,27 @@ Text("Minimize latency is Kick only. Extra buffer plays about 20 seconds behind 
                     }
                 }
 
-                Section("About") {
+                Section {
                     LabeledContent("Version", value: version)
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Unofficial fan app by murdrd. Glorp sync by StrawWaffle, github.com/StrawWaffle/glorp.")
                 }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $siteSignIn) {
+                SiteSignInView { cookies in
+                    vm.signInOnSite(cookies)
+                    siteSignIn = false
+                }
+            }
+            .sheet(item: $glorpPage) { page in
+                SafariSheet(url: page.url).ignoresSafeArea()
+            }
+            // Signed in: the page has done its job.
+            .onChange(of: vm.glorp.nick) { _, nick in if nick != nil { glorpPage = nil } }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

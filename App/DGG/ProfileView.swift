@@ -46,7 +46,7 @@ struct ProfileView: View {
 
             Section {
                 Button("Sign out", role: .destructive) {
-                    vm.setLoginKey(nil)
+                    vm.signOut()
                     dismiss()
                 }
             }

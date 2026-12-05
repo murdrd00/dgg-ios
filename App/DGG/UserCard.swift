@@ -49,8 +49,12 @@ struct UserCard: View {
                    on: vm.isHighlighted(nick)) { vm.toggleHighlight(nick) }
             if !vm.isMe(nick) {
                 action("Whisper", "envelope", on: false) {
-                    vm.composerPrefill = "/w \(nick) "
                     dismiss()
+                    // After this card is gone: one sheet at a time.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        vm.openWhispers(with: nick)
+                    }
                 }
                 .disabled(vm.accountName == nil)
                 action("Ignore", "eye.slash", on: false) {
@@ -87,7 +91,7 @@ struct UserCard: View {
                 if stalking {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if stalkFailed {
-                    note(vm.hasLoginKey ? "The site didn't answer. Try again later."
+                    note(vm.signedIn ? "The site didn't answer. Try again later."
                                         : "Sign in to stalk someone.")
                 }
                 if let stalked {

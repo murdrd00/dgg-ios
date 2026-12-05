@@ -17,6 +17,11 @@ struct DisplayLine: Identifiable, Hashable {
     var previousNick: String?
     /// Set on a whisper. For one we sent, `line.nick` is who it went to.
     var whisper: Whisper?
+    /// The emoji Glorp shows before this person's name, if any.
+    var icon: String?
+    /// An announcement from chat itself, such as a mod removing the hosted
+    /// stream. It has no sender, and shows in its own highlighted box.
+    var broadcast = false
     var id: UUID { line.id }
 
     enum Whisper: Hashable { case received, sent }
@@ -380,6 +385,11 @@ final class BigscreenViewModel {
     var holdToSend: Bool = Saved.value("holdToSend", true) {
         didSet { Saved.store(holdToSend, "holdToSend") }
     }
+    /// In landscape, the picture runs under the camera instead of stopping short of it.
+    var pastCamera: Bool = Saved.value("pastCamera", true) {
+        didSet { Saved.store(pastCamera, "pastCamera") }
+    }
+
     var latencyShown: Bool = Saved.value("latencyShown", false) {
         didSet { Saved.store(latencyShown, "latencyShown") }
     }
@@ -719,7 +729,7 @@ final class BigscreenViewModel {
 
     /// Their last few messages, from the site. Nil if it wouldn't say.
     func stalk(_ nick: String) async -> [StalkedLine]? {
-        try? await ChatHistory.stalk(nick, limit: 10, loginKey: LoginKey.load())
+        try? await ChatHistory.stalk(nick, limit: 10, loginKey: LoginKey.load(), siteCookies: site.header)
     }
 
     /// Why chat refused the last message, for a few seconds.
@@ -747,6 +757,7 @@ final class BigscreenViewModel {
 
     /// True when a line is about something other than what you're watching.
     func isOffTopic(_ item: ChatItem) -> Bool {
+        if case .message(let d) = item, d.broadcast { return false }
         guard darkensOtherEmbeds, isWatching, let sel = selected else { return false }
         // With one thing on there's nothing else to tell apart, so chat shows
         // as normal whatever the setting. Destiny's own streams (Kick, YouTube)
@@ -944,8 +955,54 @@ final class BigscreenViewModel {
     private var lastHost: String??
     private var destinyLiveTokens: Set<String>?
 
-    private func hosted(_ ref: EmbedRef?) {
+    /// What the mods are hosting, for primetime mode.
+    private(set) var hostedRef: EmbedRef?
+    /// Primetime mode, set by the mods: the site blocks every embed but the
+    /// hosted one, and so does this app.
+    private(set) var primetime = false
+
+    /// Whether primetime keeps this from playing. With nothing hosted there's
+    /// nothing it's protecting, so nothing is blocked.
+    func blockedByPrimetime(_ ref: EmbedRef?) -> Bool {
+        guard primetime, let ref, let host = hostedRef else { return false }
+        return ref != host
+    }
+
+    private func setPrimetime(_ on: Bool) {
+        guard on != primetime else { return }
+        primetime = on
+        primetimeChanged()
+    }
+
+    /// Stops what's now blocked, or starts what no longer is.
+    private func primetimeChanged() {
+        guard let ref = selected else { return }
+        if blockedByPrimetime(ref) {
+            load(ref, quality: wantsQuality)
+        } else if shown == nil, streamURL == nil, ref.playsInApp || ref.youTubeAppURL != nil {
+            load(ref, quality: wantsQuality)
+        }
+    }
+
+    #if DEBUG
+    /// Dev hook: `DGG_TEST_PRIMETIME=#linkers/pizza` turns primetime on with
+    /// that hosted, a few seconds in.
+    func runFakePrimetime(_ host: EmbedRef) {
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            hostedRef = host
+            setPrimetime(true)
+        }
+    }
+    #endif
+
+    private func hosted(_ ref: EmbedRef?, name: String? = nil) {
         let token = ref?.token
+        if let token, let name, !name.isEmpty, channelNames[token] != name { channelNames[token] = name }
+        if hostedRef != ref {
+            hostedRef = ref
+            primetimeChanged()
+        }
         defer { lastHost = .some(token) }
         guard let previous = lastHost, previous != token, let ref else { return }
         follow(ref)
@@ -1011,7 +1068,7 @@ final class BigscreenViewModel {
     private var accountChecked = false
 
     var accountLabel: String {
-        if !hasLoginKey { return "Not signed in" }
+        if !signedIn { return "Not signed in" }
         if let accountName { return accountName }
         return accountChecked ? "Key not accepted" : "Checking…"
     }
@@ -1249,14 +1306,41 @@ final class BigscreenViewModel {
 
     /// Nil signs out. Chat only reads who you are on connecting, so this
     /// reconnects, and starts clean because the server replays its history.
+    /// Signed in on destiny.gg itself; see `SiteSession`.
+    let site = SiteSession()
+
+    /// Signed in either way: on the site, or with a Login Key.
+    var signedIn: Bool { hasLoginKey || site.signedIn }
+
+    /// After destiny.gg's own login page.
+    func signInOnSite(_ cookies: [HTTPCookie]) {
+        site.keep(cookies)
+        reconnectAs()
+        Task { await refreshWhispers() }
+    }
+
+    /// Out of both, and back to chat as a guest.
+    func signOut() {
+        LoginKey.save(nil)
+        hasLoginKey = false
+        site.clear()
+        reconnectAs()
+    }
+
     func setLoginKey(_ key: String?) {
         let clean = key?.trimmingCharacters(in: .whitespacesAndNewlines)
         let usable = clean?.isEmpty == false ? clean : nil
         LoginKey.save(usable)
         hasLoginKey = usable != nil
+        reconnectAs()
+    }
+
+    /// Chat again, as whoever is signed in now.
+    private func reconnectAs() {
         accountName = nil
         accountChecked = false
-        client.loginKey = usable
+        client.loginKey = LoginKey.load()
+        client.siteCookies = site.header
         stop()
         clearPoll()
         pending = []
@@ -1283,7 +1367,9 @@ final class BigscreenViewModel {
         guard pump == nil else { return }
         let key = LoginKey.load()
         client.loginKey = key
+        client.siteCookies = site.header
         hasLoginKey = key != nil
+        Task { await refreshWhispers() }
         // Dev hook: no sound at all, for testing where audio isn't welcome.
         if ProcessInfo.processInfo.environment["DGGTV_SILENT"] != nil {
             players.forEach { $0.volume = 0 }
@@ -1314,11 +1400,15 @@ final class BigscreenViewModel {
         }
         #endif
         connectChat()
+        glorp.darkens = { [weak self] in self?.darkensOtherEmbeds ?? true }
+        glorp.setDarkens = { [weak self] in self?.darkensOtherEmbeds = $0 }
+        glorp.start()
         feedTask = Task { [weak self, embedFeed] in
             for await update in embedFeed.updates() {
                 switch update {
                 case .embeds(let items): self?.receive(items)
-                case .hosting(let ref): self?.hosted(ref)
+                case .hosting(let ref, let name): self?.hosted(ref, name: name)
+                case .primetime(let on): self?.setPrimetime(on)
                 case .destinyLive(let refs): self?.destinyLive(refs)
                 }
             }
@@ -1330,6 +1420,48 @@ final class BigscreenViewModel {
         client.disconnect()
     }
 
+    /// Glorp's settings sync; see `GlorpSync`.
+    let glorp = GlorpSync()
+
+    /// Whispers by person; see `WhisperBox`.
+    let whispers = WhisperBox()
+    /// The Whispers sheet, and who it opens on.
+    var whispersShown = false
+    var whispersStart: String?
+
+    func openWhispers(with nick: String? = nil) {
+        whispersStart = nick
+        whispersShown = true
+    }
+
+    /// The site's inbox list and unread counts.
+    func refreshWhispers() async {
+        guard site.signedIn else { return }
+        let (data, expired) = await site.get("/api/messages/inbox?s=0")
+        if expired { siteExpired(); return }
+        if let data { whispers.mergeInbox(SiteInbox.rows(data)) }
+    }
+
+    /// One conversation in full. The site marks it read, as its page does.
+    func loadConversation(_ nick: String) async {
+        guard site.signedIn,
+              let path = nick.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return }
+        let (data, expired) = await site.get("/api/messages/usr/\(path)/inbox?s=0")
+        if expired { siteExpired(); return }
+        if let data { whispers.mergeConversation(nick, SiteInbox.messages(data, with: nick)) }
+    }
+
+    /// The site let the sign-in lapse: sign in again from Settings.
+    private func siteExpired() {
+        site.clear()
+        reconnectAs()
+        say("Signed out of destiny.gg. Sign in again in Settings.")
+    }
+
+    private func hiddenByGlorp(_ l: ChatLine) -> Bool {
+        glorp.hides(l.text, from: l.nick, me: accountName)
+    }
+
     /// Replayed lines get new ids, so this is what says they're the same line.
     private static func fingerprint(_ l: ChatLine) -> String {
         "\(l.nick)|\(l.at.timeIntervalSince1970)|\(l.text)"
@@ -1337,7 +1469,9 @@ final class BigscreenViewModel {
 
     private func display(_ l: ChatLine) -> DisplayLine {
         DisplayLine(line: l, style: FlairStyle.resolve(features: l.features,
-                                                       catalog: flairs))
+                                                       catalog: flairs,
+                                                       hidden: glorp.hiddenFlairs),
+                    icon: glorp.nameIcons[l.nick.lowercased()])
     }
 
     private func append(_ new: [DisplayLine]) {
@@ -1354,7 +1488,7 @@ final class BigscreenViewModel {
     /// destiny.gg folds consecutive single-emote messages — from ANY users —
     /// into one counter line and drops the usernames entirely.
     private func appendOne(_ dl: DisplayLine) {
-        if dl.whisper == nil, let token = comboToken(dl.line.text), let last = items.last {
+        if dl.whisper == nil, !dl.broadcast, let token = comboToken(dl.line.text), let last = items.last {
             switch last {
             case .combo(let id, let emote, let n, let embeds) where emote == token:
                 items[items.count - 1] = .combo(
@@ -1462,7 +1596,7 @@ final class BigscreenViewModel {
             // and each time the server replays lines already on screen.
             // Lines waiting while chat is scrolled back count as seen too.
             let seen = Set((lines + pending).map { Self.fingerprint($0.line) })
-            let fresh = old.filter { !seen.contains(Self.fingerprint($0)) && !isIgnored($0.nick) }
+            let fresh = old.filter { !seen.contains(Self.fingerprint($0)) && !isIgnored($0.nick) && !hiddenByGlorp($0) }
                 .map(display)
             // Anything new queues like any other line, so it can't move what's
             // being read. Only an empty chat takes it straight away.
@@ -1476,7 +1610,7 @@ final class BigscreenViewModel {
             // Traffic means we are live, whatever the delegate reported.
             if link != .live { link = .live }
             tracker.observe(l)
-            if !isIgnored(l.nick) { pending.append(display(l)) }
+            if !isIgnored(l.nick), !hiddenByGlorp(l) { pending.append(display(l)) }
             // Listening with the phone locked, nothing is taking these.
             if pending.count > 600 { pending.removeFirst(pending.count - 600) }
 
@@ -1485,6 +1619,7 @@ final class BigscreenViewModel {
             var line = display(l)
             line.whisper = .received
             pending.append(line)
+            whispers.add(l.text, with: l.nick, mine: false, at: l.at)
 
         case .whisperSent:
             say("Whisper sent")
@@ -1506,7 +1641,13 @@ final class BigscreenViewModel {
             showXPosts(xPosts.filter { $0.id != post.id } + [post])
         case .xposts(let posts):
             showXPosts(posts)
-        case .broadcast, .unhandled:
+        case .broadcast(let text, let at):
+            guard !text.isEmpty else { break }
+            var line = display(ChatLine(nick: "", features: [], text: text, at: at, watching: nil))
+            line.broadcast = true
+            pending.append(line)
+
+        case .unhandled:
             break
         }
     }
@@ -1656,6 +1797,7 @@ final class BigscreenViewModel {
         var echo = display(ChatLine(nick: parts[1], features: [], text: parts[2], at: Date(), watching: nil))
         echo.whisper = .sent
         pending.append(echo)
+        whispers.add(parts[2], with: parts[1], mine: true)
     }
 
     #if DEBUG
@@ -1664,6 +1806,21 @@ final class BigscreenViewModel {
     let stagePoster = ProcessInfo.processInfo.environment["DGG_STAGE"].flatMap(UIImage.init(contentsOfFile:))
 
     private func setUpStage() {
+        if let text = ProcessInfo.processInfo.environment["DGG_STAGE_BROADCAST"] {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                var line = display(ChatLine(nick: "", features: [], text: text, at: Date(), watching: nil))
+                line.broadcast = true
+                append([line])
+            }
+        }
+        if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, whispers.list.isEmpty {
+            let ago = { (m: Double) in Date().addingTimeInterval(-m * 60) }
+            whispers.add("you watching the debate later?", with: "nightowl", mine: false, at: ago(42))
+            whispers.add("yeah on the TV app", with: "nightowl", mine: true, at: ago(40))
+            whispers.add("nice, see you in chat", with: "nightowl", mine: false, at: ago(3))
+            whispers.add("thanks for the link earlier", with: "sidequest", mine: true, at: ago(300))
+        }
         let destiny = EmbedRef(platform: .kick, path: "destiny")
         let others = [EmbedRef(platform: .kick, path: "anythingelse"),
                       EmbedRef(platform: .kick, path: "dggjams")]
@@ -1717,6 +1874,14 @@ final class BigscreenViewModel {
         injectTestLine("posting this from the app AngelThump", nick: "nightowl", features: ["flair13"])
         injectTestLine("best seat in the house CINEMA", nick: "sidequest")
         injectTestLine("audio only in the car DankWave", nick: "bluecheese", features: ["flair13"])
+        guard ProcessInfo.processInfo.environment["DGG_STAGE_PIN"] != nil else { return }
+        let body = (try? JSONSerialization.data(withJSONObject: [
+            "uuid": "stage-pin", "nick": "Bot", "features": ["bot"],
+            "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
+            "data": "Welcome in, be nice to each other DankWave"])) ?? Data()
+        if let event = FrameParser.parse("PIN " + (String(data: body, encoding: .utf8) ?? "")) {
+            Task { await handle(event) }
+        }
     }
 
     /// Dev hook: shows the message box with no account. What's typed only appears
@@ -2037,6 +2202,10 @@ final class BigscreenViewModel {
         loadID += 1
         let id = loadID
         settleLayers()
+        if blockedByPrimetime(ref) {
+            clearPicture()
+            return
+        }
         // A floating picture is tied to one player, so it reloads that one
         // rather than swapping, which would leave the window empty.
         let inPlace = pipActive

@@ -21,13 +21,15 @@ public enum ChatHistory {
     }
 
     /// Oldest first. The site refuses guests, so this needs a key.
-    public static func stalk(_ nick: String, limit: Int, loginKey: String?) async throws -> [StalkedLine] {
+    public static func stalk(_ nick: String, limit: Int, loginKey: String?,
+                             siteCookies: String? = nil) async throws -> [StalkedLine] {
         var parts = URLComponents(string: "https://www.destiny.gg/api/chat/stalk")!
         parts.queryItems = [URLQueryItem(name: "username", value: nick),
                             URLQueryItem(name: "limit", value: String(limit))]
         var request = URLRequest(url: parts.url!)
         request.httpShouldHandleCookies = false
-        if let loginKey { request.setValue("authtoken=\(loginKey)", forHTTPHeaderField: "Cookie") }
+        let cookie = [loginKey.map { "authtoken=\($0)" }, siteCookies].compactMap { $0 }
+        if !cookie.isEmpty { request.setValue(cookie.joined(separator: "; "), forHTTPHeaderField: "Cookie") }
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.userAuthenticationRequired) }
         let reply = try JSONDecoder().decode(Reply.self, from: data)

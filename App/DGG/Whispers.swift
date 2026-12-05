@@ -1,0 +1,326 @@
+import SwiftUI
+import Observation
+
+/// Whispers, as conversations with each person. Signed in on the site, the
+/// inbox there is the record: every conversation, read or not, as on
+/// destiny.gg's Messages page. Chat brings new ones as they're sent, and a copy
+/// stays on the phone so it opens straight away and works with a Login Key.
+@MainActor @Observable
+final class WhisperBox {
+    struct Message: Codable, Identifiable, Hashable {
+        var id = UUID()
+        let text: String
+        let at: Date
+        let mine: Bool
+    }
+
+    struct Conversation: Codable, Identifiable, Hashable {
+        /// The other person's nick, as they write it.
+        var nick: String
+        var messages: [Message] = []
+        var unread = 0
+        var id: String { nick.lowercased() }
+        var last: Message? { messages.last }
+    }
+
+    private(set) var conversations: [String: Conversation] = [:]
+    /// Which conversation is on screen, so its new messages don't count as unread.
+    var open: String?
+
+    var unread: Int { conversations.values.reduce(0) { $0 + $1.unread } }
+
+    /// Newest first.
+    var list: [Conversation] {
+        conversations.values.sorted { ($0.last?.at ?? .distantPast) > ($1.last?.at ?? .distantPast) }
+    }
+
+    private static let keep = 200
+    nonisolated private static var file: URL {
+        URL.applicationSupportDirectory.appending(path: "whispers.json")
+    }
+
+    init() {
+        if let data = try? Data(contentsOf: Self.file),
+           let saved = try? JSONDecoder().decode([String: Conversation].self, from: data) {
+            conversations = saved
+        }
+    }
+
+    func add(_ text: String, with nick: String, mine: Bool, at: Date = Date()) {
+        let key = nick.lowercased()
+        var c = conversations[key] ?? Conversation(nick: nick)
+        if !mine { c.nick = nick }
+        c.messages.append(Message(text: text, at: at, mine: mine))
+        if c.messages.count > Self.keep { c.messages.removeFirst(c.messages.count - Self.keep) }
+        if !mine, open != key { c.unread += 1 }
+        conversations[key] = c
+        save()
+    }
+
+    func markRead(_ nick: String) {
+        let key = nick.lowercased()
+        guard conversations[key]?.unread ?? 0 > 0 else { return }
+        conversations[key]?.unread = 0
+        save()
+    }
+
+    func delete(_ nick: String) {
+        conversations[nick.lowercased()] = nil
+        save()
+    }
+
+    /// The site's list: who, and how many are unread. A conversation the phone
+    /// hasn't loaded yet shows its last message until it's opened.
+    func mergeInbox(_ rows: [SiteInbox.Row]) {
+        for r in rows {
+            let key = r.nick.lowercased()
+            var c = conversations[key] ?? Conversation(nick: r.nick)
+            c.nick = r.nick
+            c.unread = open == key ? 0 : r.unread
+            if c.messages.isEmpty, let text = r.last, let at = r.at {
+                c.messages = [Message(text: text, at: at, mine: false)]
+            }
+            conversations[key] = c
+        }
+        save()
+    }
+
+    /// One conversation from the site, which is the full record. Anything the
+    /// site hasn't caught up with yet stays.
+    func mergeConversation(_ nick: String, _ server: [Message]) {
+        guard !server.isEmpty else { return }
+        let key = nick.lowercased()
+        var c = conversations[key] ?? Conversation(nick: nick)
+        let newest = server.map(\.at).max() ?? .distantPast
+        let extra = c.messages.filter { m in
+            m.at > newest && !server.contains { $0.text == m.text && $0.mine == m.mine }
+        }
+        c.messages = Array((server + extra).sorted { $0.at < $1.at }.suffix(Self.keep))
+        c.unread = 0
+        conversations[key] = c
+        save()
+    }
+
+    private func save() {
+        let all = conversations
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: URL.applicationSupportDirectory,
+                                                     withIntermediateDirectories: true)
+            try? JSONEncoder().encode(all).write(to: WhisperBox.file, options: .atomic)
+        }
+    }
+}
+
+/// The list of people you've whispered with.
+struct WhispersView: View {
+    var vm: BigscreenViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [String] = []
+    @State private var newTo = ""
+    @State private var asking = false
+
+    /// Opens straight into a conversation, as from someone's user card.
+    var startWith: String?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                if vm.whispers.list.isEmpty {
+                    Text(vm.site.signedIn ? "No whispers yet."
+                         : "Sign in on destiny.gg in Settings to see your whole inbox. Until then, whispers that come while the app is open show here.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(vm.whispers.list) { c in
+                    NavigationLink(value: c.nick) { row(c) }
+                }
+                .onDelete { at in
+                    let list = vm.whispers.list
+                    for i in at { vm.whispers.delete(list[i].nick) }
+                }
+            }
+            .refreshable { await vm.refreshWhispers() }
+            .navigationTitle("Whispers")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: String.self) { nick in
+                ConversationView(vm: vm, nick: nick)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { asking = true } label: { Image(systemName: "square.and.pencil") }
+                        .disabled(vm.accountName == nil)
+                }
+            }
+            .alert("New whisper", isPresented: $asking) {
+                TextField("Nick", text: $newTo)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Open") {
+                    let nick = newTo.trimmingCharacters(in: .whitespaces)
+                    newTo = ""
+                    if !nick.isEmpty, !vm.isMe(nick) { path = [nick] }
+                }
+                Button("Cancel", role: .cancel) { newTo = "" }
+            }
+        }
+        .onAppear { if let startWith, path.isEmpty { path = [startWith] } }
+        .task { await vm.refreshWhispers() }
+    }
+
+    private func row(_ c: WhisperBox.Conversation) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Circle().fill(c.unread > 0 ? Color.accentColor : .clear).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(c.nick).font(.body.weight(c.unread > 0 ? .semibold : .regular))
+                    Spacer()
+                    if let at = c.last?.at {
+                        Text(at, format: .relative(presentation: .named))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let last = c.last {
+                    Text((last.mine ? "You: " : "") + last.text)
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+        }
+    }
+}
+
+/// One conversation, with a reply box.
+struct ConversationView: View {
+    var vm: BigscreenViewModel
+    let nick: String
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+
+    private var messages: [WhisperBox.Message] {
+        vm.whispers.conversations[nick.lowercased()]?.messages ?? []
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(messages) { m in bubble(m).id(m.id) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: messages.last?.id) { _, id in
+                guard let id else { return }
+                withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: .bottom) }
+            }
+        }
+        .safeAreaInset(edge: .bottom) { replyBar }
+        .navigationTitle(nick)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            vm.whispers.open = nick.lowercased()
+            vm.whispers.markRead(nick)
+        }
+        .task { await vm.loadConversation(nick) }
+        .onDisappear {
+            if vm.whispers.open == nick.lowercased() { vm.whispers.open = nil }
+            vm.whispers.markRead(nick)
+        }
+    }
+
+    private func bubble(_ m: WhisperBox.Message) -> some View {
+        HStack {
+            if m.mine { Spacer(minLength: 50) }
+            Text(m.text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .foregroundStyle(m.mine ? Color.page : Color.primary)
+                .background(m.mine ? Color.primary : Color.raised, in: .rect(cornerRadius: 16))
+            if !m.mine { Spacer(minLength: 50) }
+        }
+    }
+
+    private var replyBar: some View {
+        HStack(spacing: 8) {
+            TextField(vm.accountName == nil ? "Sign in to whisper" : "Whisper \(nick)",
+                      text: $draft, axis: .vertical)
+                .lineLimit(1...4)
+                .focused($typing)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Color.raised, in: .rect(cornerRadius: 20))
+                .disabled(vm.accountName == nil)
+                .onSubmit(send)
+            Button(action: send) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
+            }
+            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func send() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if vm.send("/w \(nick) \(text)") { draft = "" }
+    }
+}
+
+/// destiny.gg's inbox, as its Messages page reads it. Needs the site sign-in.
+enum SiteInbox {
+    struct Row {
+        let nick: String
+        let unread: Int
+        let last: String?
+        let at: Date?
+    }
+
+    static func rows(_ data: Data) -> [Row] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.compactMap { d in
+            guard let nick = string(d["user"]) ?? string(d["username"]), !nick.isEmpty else { return nil }
+            return Row(nick: nick, unread: int(d["unread"]) ?? 0,
+                       last: string(d["message"]), at: date(d["timestamp"]))
+        }
+    }
+
+    /// Oldest first. Mine is whatever the other person didn't send.
+    static func messages(_ data: Data, with nick: String) -> [WhisperBox.Message] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return list.compactMap { d -> WhisperBox.Message? in
+            guard let text = string(d["message"]), let at = date(d["timestamp"]) else { return nil }
+            let from = string(d["from"]) ?? ""
+            return WhisperBox.Message(text: text, at: at, mine: from.lowercased() != nick.lowercased())
+        }
+        .sorted { $0.at < $1.at }
+    }
+
+    private static func string(_ v: Any?) -> String? {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+
+    private static func int(_ v: Any?) -> Int? {
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s) }
+        return nil
+    }
+
+    private static func date(_ v: Any?) -> Date? {
+        if let n = v as? NSNumber { return Date(timeIntervalSince1970: n.doubleValue > 1e11 ? n.doubleValue / 1000 : n.doubleValue) }
+        guard let s = v as? String else { return nil }
+        for f in formats { if let d = f.date(from: s) { return d } }
+        return nil
+    }
+
+    nonisolated(unsafe) private static let formats: [DateFormatter] = ["yyyy-MM-dd'T'HH:mm:ssZ", "yyyy-MM-dd HH:mm:ss"].map {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = $0
+        return f
+    }
+}

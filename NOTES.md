@@ -284,3 +284,25 @@ The smiley next to the message box opens every emote on the site in place of the
 keyboard. A tap adds the emote and a space, so tapping again adds another. Holding one
 pins it to the front of the tray with a small pin, or unpins it; the list is kept as one
 comma-separated string (`pinnedEmotes`).
+
+## Whispers
+
+The site's inbox (`/api/messages/inbox`, `/api/messages/usr/{nick}/inbox`) only
+accepts the website's own session cookies, not the Login Key. "Sign in on destiny.gg"
+opens the real login page in a WKWebView with a throwaway data store; once the cookies
+it ends with get a 200 from `/api/messages/unread`, they're kept in the Keychain
+(`SiteSession`) and sent to chat too. With them, `WhisperBox` merges the site's
+conversations and unread counts; chat adds new whispers live, and a copy is kept in
+Application Support. With only a Login Key, it keeps what chat delivers. Google's
+sign-in refuses embedded pages, so X, Kick, Twitch, Reddit or Discord.
+
+## Glorp sync
+
+`GlorpSync.swift` is the same as dgg-tv's, with StrawWaffle's permission. Signing in
+opens his sign-in page in the in-app browser, and the app polls until it finishes.
+
+## Landscape and iPad
+
+The picture is as tall as the screen allows and chat takes the rest, down to 300
+points (360 on an iPad). The safe area is kept only on the camera's side, which
+comes from the scene's orientation since the insets are the same on both sides.

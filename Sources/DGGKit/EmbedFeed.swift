@@ -47,8 +47,10 @@ public final class EmbedFeed: @unchecked Sendable {
     /// What else the feed says that changes what to watch.
     public enum Update: Sendable {
         case embeds([Item])
-        /// What the mods are hosting, nil for nothing.
-        case hosting(EmbedRef?)
+        /// What the mods are hosting, nil for nothing, and its name.
+        case hosting(EmbedRef?, name: String?)
+        /// Primetime mode: every embed but the hosted one is blocked.
+        case primetime(Bool)
         /// Destiny's own streams that are live right now.
         case destinyLive([EmbedRef])
     }
@@ -132,7 +134,8 @@ public final class EmbedFeed: @unchecked Sendable {
             }
             guard let text else { continue }
             if let items = parse(text) { out.yield(.embeds(items)) }
-            else if let host = hosting(text) { out.yield(.hosting(host.ref)) }
+            else if let host = hosting(text) { out.yield(.hosting(host.ref, name: host.name)) }
+            else if let on = primetime(text) { out.yield(.primetime(on)) }
             else if let live = destinyLive(text) { out.yield(.destinyLive(live)) }
         }
     }
@@ -144,12 +147,12 @@ public final class EmbedFeed: @unchecked Sendable {
     }
 
     private struct HostEnvelope: Decodable {
-        struct Host: Decodable { let platform: String?; let id: String? }
+        struct Host: Decodable { let platform: String?; let id: String?; let displayName: String? }
         let data: Host?
     }
 
     /// Wrapped so "nothing hosted" can be told from "not a hosting message".
-    struct Hosted { let ref: EmbedRef? }
+    struct Hosted { let ref: EmbedRef?; var name: String? = nil }
 
     static func hosting(_ text: String) -> Hosted? {
         guard text.contains("\"dggApi:hosting\""),
@@ -158,7 +161,19 @@ public final class EmbedFeed: @unchecked Sendable {
         guard let host = envelope.data, let platform = host.platform, let id = host.id else {
             return Hosted(ref: nil)
         }
-        return Hosted(ref: ref(platform: platform, id: id))
+        return Hosted(ref: ref(platform: platform, id: id), name: host.displayName)
+    }
+
+    private struct PrimetimeEnvelope: Decodable {
+        struct State: Decodable { let enabled: Bool? }
+        let data: State?
+    }
+
+    static func primetime(_ text: String) -> Bool? {
+        guard text.contains("\"dggApi:primetime\""),
+              let envelope = try? JSONDecoder().decode(PrimetimeEnvelope.self, from: Data(text.utf8))
+        else { return nil }
+        return envelope.data?.enabled ?? false
     }
 
     private struct InfoEnvelope: Decodable {

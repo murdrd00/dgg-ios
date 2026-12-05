@@ -22,7 +22,9 @@ enum ChatFormat {
             let continued = dl.whisper == nil
                 && dl.previousNick?.lowercased() == dl.line.nick.lowercased()
 
-            if continued {
+            if dl.broadcast {
+                // No sender: the box says who it's from.
+            } else if continued {
                 out.append(ChatText.plain("> ", .tertiaryLabel))
             } else {
                 if dl.whisper == .sent { out.append(ChatText.plain("to ", .secondaryLabel)) }
@@ -32,6 +34,7 @@ enum ChatFormat {
                         out.append(ChatText.plain(" ", .clear))
                     }
                 }
+                if let icon = dl.icon { out.append(ChatText.plain(icon + " ", .label)) }
                 out.append(dl.style.rainbow
                            ? ChatText.rainbowNick(dl.line.nick)
                            : ChatText.plain(dl.line.nick,

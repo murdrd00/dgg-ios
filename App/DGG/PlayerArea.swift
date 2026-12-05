@@ -195,7 +195,9 @@ struct PlayerArea: View {
             if let next = neighbour {
                 nextLabel(next)
             }
-            if let error = vm.playerError {
+            if let ref = vm.selected, vm.blockedByPrimetime(ref) {
+                primetimeCard
+            } else if let error = vm.playerError {
                 errorCard(error)
             } else if vm.noPicture, !isYouTube, !vm.userPaused {
                 errorCard("No picture from this stream yet.")
@@ -221,12 +223,14 @@ struct PlayerArea: View {
             }
             #if DEBUG
             if let poster = vm.stagePoster {
-                Image(uiImage: poster).resizable().scaledToFill().zIndex(3)
+                Image(uiImage: poster).resizable().scaledToFit().zIndex(3)
             }
             #endif
             if vm.pipActive {
                 Label("Playing in Picture in Picture", systemImage: "pip")
                     .font(.footnote).foregroundStyle(.white.opacity(0.7)).zIndex(2)
+            } else if let ref = vm.selected, vm.blockedByPrimetime(ref) {
+                EmptyView()
             } else if let ref = vm.selected, ref.platform == .youtube {
                 YouTubePlayer(videoID: ref.path, paused: vm.userPaused,
                               onStep: { vm.step($0) }).zIndex(2)
@@ -252,6 +256,29 @@ struct PlayerArea: View {
         .scaleEffect(ready ? 1.06 : 1)
         .animation(.snappy(duration: 0.16), value: ready)
         .allowsHitTesting(false)
+    }
+
+    /// As the site shows it, with a way to the one stream that's allowed.
+    private var primetimeCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "nosign")
+                .font(.system(size: 34, weight: .semibold))
+                .foregroundStyle(Color(red: 0.86, green: 0.25, blue: 0.47))
+            Text("Primetime mode is on").font(.headline).foregroundStyle(.white)
+            Text(vm.hostedRef.map { "Everything but the hosted stream, \(vm.name(for: $0)), is blocked." }
+                 ?? "Everything but the hosted stream is blocked.")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+            if let host = vm.hostedRef, host.playsInApp || host.platform == .youtube {
+                Button("Watch \(vm.name(for: host))") {
+                    vm.isWatching = true
+                    vm.select(host)
+                }
+                .buttonStyle(.bordered).tint(.white)
+                .padding(.top, 4)
+            }
+        }
+        .padding()
     }
 
     private func errorCard(_ message: String) -> some View {

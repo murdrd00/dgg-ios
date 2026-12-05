@@ -51,8 +51,49 @@ final class ChatCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    /// The site's yellow-bordered box for an announcement from chat, such as
+    /// a mod removing the hosted stream, with its megaphone.
+    private lazy var box: CALayer = {
+        let l = CALayer()
+        l.borderWidth = 2
+        l.cornerRadius = 10
+        l.cornerCurve = .continuous
+        l.borderColor = UIColor(red: 0.95, green: 0.82, blue: 0.10, alpha: 1).cgColor
+        contentView.layer.insertSublayer(l, at: 0)
+        return l
+    }()
+    private lazy var megaphone: UIImageView = {
+        let v = UIImageView(image: UIImage(systemName: "megaphone"))
+        v.tintColor = .secondaryLabel
+        v.contentMode = .scaleAspectFit
+        contentView.addSubview(v)
+        return v
+    }()
+    static let boxPadding: CGFloat = 9
+    private static let icon: CGFloat = 20
+    /// What a boxed line loses across: padding both sides, and the megaphone.
+    static let boxChrome: CGFloat = boxPadding * 3 + icon
+
+    func showBoxed(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat) {
+        let pad = Self.boxPadding
+        let inner = width - Self.boxChrome
+        let textHeight = height - pad * 2
+        text.textContainer.size = CGSize(width: inner, height: .greatestFiniteMagnitude)
+        text.frame = CGRect(x: ChatListController.inset + pad, y: top + pad, width: inner, height: textHeight)
+        text.apply(s)
+        contentView.alpha = 1
+        contentView.backgroundColor = nil
+        box.isHidden = false
+        box.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
+        megaphone.isHidden = false
+        megaphone.frame = CGRect(x: ChatListController.inset + width - pad - Self.icon,
+                                 y: top + (height - Self.icon) / 2, width: Self.icon, height: Self.icon)
+    }
+
     func show(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat,
               dimmed: Bool, highlighted: Bool) {
+        box.isHidden = true
+        megaphone.isHidden = true
         text.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         text.apply(s)
@@ -90,6 +131,7 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
 
     static let inset: CGFloat = 12
     private static let rowGap: CGFloat = 5
+    static let broadcastGap: CGFloat = 4
 
     private let vm: BigscreenViewModel
     private let emotes: EmoteImageStore
@@ -310,8 +352,13 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
             return c
         }
         let c = table.dequeueReusableCell(withIdentifier: ChatCell.id, for: path) as! ChatCell
-        c.show(text(item), width: textWidth, height: height(id) - Self.rowGap, top: Self.rowGap / 2,
-               dimmed: dimmed, highlighted: vm.isHighlighted(item))
+        if case .message(let dl) = item, dl.broadcast {
+            let gap = Self.rowGap / 2 + Self.broadcastGap
+            c.showBoxed(text(item), width: textWidth, height: height(id) - gap * 2, top: gap)
+        } else {
+            c.show(text(item), width: textWidth, height: height(id) - Self.rowGap, top: Self.rowGap / 2,
+                   dimmed: dimmed, highlighted: vm.isHighlighted(item))
+        }
         return c
     }
 
@@ -319,7 +366,12 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
         if let known = heights[id] { return known }
         guard let item = byID[id] else { return 0 }
         let h: CGFloat
-        if case .combo = item {
+        if case .message(let dl) = item, dl.broadcast {
+            let box = text(item).boundingRect(
+                with: CGSize(width: textWidth - ChatCell.boxChrome, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            h = ceil(box.height) + ChatCell.boxPadding * 2 + Self.rowGap + Self.broadcastGap * 2
+        } else if case .combo = item {
             // Room for the biggest the count gets, so a climbing combo never
             // changes the row's height and moves chat under the reader.
             h = ceil(max(ChatText.emoteHeight * 1.2 * 1.22, ChatText.size * 2 * 1.15)) + Self.rowGap
@@ -374,3 +426,4 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
         }
     }
 }
+

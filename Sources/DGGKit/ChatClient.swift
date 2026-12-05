@@ -21,6 +21,9 @@ public final class ChatClient: NSObject, @unchecked Sendable {
     /// A destiny.gg Login Key, sent as the `authtoken` cookie. Chat treats a key
     /// it doesn't accept as a guest rather than refusing the connection.
     public var loginKey: String?
+    /// destiny.gg's own cookies from signing in on the site, which chat takes
+    /// the same as a Login Key.
+    public var siteCookies: String?
 
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
@@ -85,9 +88,10 @@ public final class ChatClient: NSObject, @unchecked Sendable {
         var req = URLRequest(url: Self.endpoint)
         req.setValue("https://www.destiny.gg", forHTTPHeaderField: "Origin")
         req.setValue("DGG/0.1 (iOS client)", forHTTPHeaderField: "User-Agent")
-        if let key = loginKey, !key.isEmpty {
-            req.setValue("authtoken=\(key)", forHTTPHeaderField: "Cookie")
-        }
+        var cookie: [String] = []
+        if let key = loginKey, !key.isEmpty { cookie.append("authtoken=\(key)") }
+        if let site = siteCookies, !site.isEmpty { cookie.append(site) }
+        if !cookie.isEmpty { req.setValue(cookie.joined(separator: "; "), forHTTPHeaderField: "Cookie") }
 
         let s = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         let t = s.webSocketTask(with: req)
