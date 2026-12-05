@@ -15,6 +15,7 @@
 		27B95DBAF7B4E8AA9E230274 /* PlatformIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CCB453632CA9B6D7BAAAB0B /* PlatformIcon.swift */; };
 		27DA3BABC4CDAFC4001F0250 /* LivePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1594555BE34372EE5D4A1654 /* LivePlayerView.swift */; };
 		33DC4C5671A6E71BB3047C14 /* AutoVolumePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71771ED308622F4CCA6E26E6 /* AutoVolumePlayer.swift */; };
+		3D1D248CD2E9C96A52252C6F /* WhisperAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13F0B24D085A0F6D9CACA1D4 /* WhisperAlerts.swift */; };
 		571C807458684D8B3FAA3A28 /* EmoteImageStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD7D1FB27262A90F548FDA37 /* EmoteImageStore.swift */; };
 		59AD5A65B4FA18F7B4DEFE5F /* ComboRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFE77E102C1F40A1401C4A98 /* ComboRow.swift */; };
 		7AE4E60DE1C9E1512AB8534C /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81A6E4637D74FCD8820F23EA /* RootView.swift */; };
@@ -33,6 +34,7 @@
 
 /* Begin PBXFileReference section */
 		0E8A66A7C29B7363B0B811A9 /* ChatLineLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLineLabel.swift; sourceTree = "<group>"; };
+		13F0B24D085A0F6D9CACA1D4 /* WhisperAlerts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperAlerts.swift; sourceTree = "<group>"; };
 		140462D2E5978FC98F11A985 /* DGG.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DGG.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1594555BE34372EE5D4A1654 /* LivePlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePlayerView.swift; sourceTree = "<group>"; };
 		164A10A9D3330B26E89CE234 /* Whispers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whispers.swift; sourceTree = "<group>"; };
@@ -119,6 +121,7 @@
 				997C3CD401E4790B238BA661 /* SiteSession.swift */,
 				83AE95E8316424D4B0C2484E /* UserCard.swift */,
 				A2C5E10199C49671AC2042FF /* WebSheet.swift */,
+				13F0B24D085A0F6D9CACA1D4 /* WhisperAlerts.swift */,
 				164A10A9D3330B26E89CE234 /* Whispers.swift */,
 			);
 			name = DGG;
@@ -220,6 +223,7 @@
 				DB3C48710A83801ED5DBC87C /* SiteSession.swift in Sources */,
 				E41E3778CECC8FD770DE6BFF /* UserCard.swift in Sources */,
 				E513F8AFD097B16801E8988C /* WebSheet.swift in Sources */,
+				3D1D248CD2E9C96A52252C6F /* WhisperAlerts.swift in Sources */,
 				16C73DCF06BC4210BFF18681 /* Whispers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

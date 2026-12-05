@@ -7,6 +7,7 @@ struct DGGApp: App {
         // Emotes rarely change, and the default cache is too small to hold them,
         // so every launch would fetch them all again.
         URLCache.shared = URLCache(memoryCapacity: 32 << 20, diskCapacity: 256 << 20)
+        WhisperAlerts.shared.setUp()
     }
 
     var body: some Scene {
@@ -92,6 +93,10 @@ struct RootView: View {
             #endif
         }
         .onReceive(rank) { _ in vm.tick() }
+        .onReceive(NotificationCenter.default.publisher(for: WhisperAlerts.opened)) { n in
+            vm.openWhispers(with: n.object as? String)
+        }
+        .onChange(of: vm.whispers.unread, initial: true) { _, n in WhisperAlerts.setBadge(n) }
         .onReceive(liveness) { _ in vm.refreshLiveness() }
         // YouTube plays in a web view, which the player state knows nothing about.
         // Audio only leaves the phone free to lock, which saves the battery.
@@ -115,7 +120,14 @@ struct RootView: View {
         }
         .webSheet($webPage)
         .sheet(isPresented: Bindable(vm).whispersShown) {
-            WhispersView(vm: vm, startWith: vm.whispersStart)
+            WhispersView(vm: vm, emotes: emotes, onLink: { word in
+                // The sheet goes first, so a stream or page can open behind it.
+                vm.whispersShown = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    follow(word)
+                }
+            }, startWith: vm.whispersStart)
         }
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
@@ -628,6 +640,8 @@ struct Composer: View {
     var vm: BigscreenViewModel
     var emotes: EmoteImageStore
     var onSignIn: () -> Void
+    /// In a whisper conversation: everything sent goes to this person.
+    var whisperTo: String? = nil
 
     @State private var draft = ""
     @FocusState private var typing: Bool
@@ -705,7 +719,7 @@ struct Composer: View {
 
     private var field: some View {
         HStack(spacing: 8) {
-            TextField("Message", text: $draft, axis: .vertical)
+            TextField(whisperTo.map { "Whisper \($0)" } ?? "Message", text: $draft, axis: .vertical)
                 .lineLimit(1...4)
                 .font(.subheadline)
                 .focused($typing)
@@ -829,7 +843,7 @@ struct Composer: View {
 
     /// Whisper, from the user card, fills the box and hands over the keyboard.
     private func takePrefill() {
-        guard let text = vm.composerPrefill else { return }
+        guard whisperTo == nil, let text = vm.composerPrefill else { return }
         vm.composerPrefill = nil
         draft = text
         typing = true
@@ -840,7 +854,8 @@ struct Composer: View {
     }
 
     private func send() {
-        if vm.send(draft) { draft = "" }
+        let text = whisperTo.map { "/w \($0) \(draft)" } ?? draft
+        if vm.send(text) { draft = "" }
     }
 }
 
@@ -915,12 +930,17 @@ struct SettingsView: View {
                          + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
                 }
 
-                Section("Chat") {
+                Section {
                     LabeledContent("Text size") {
                         Stepper("\(Int(vm.chatFontSize))", value: $vm.chatFontSize, in: 12...22)
                     }
                     Toggle("Darken other embeds' chat", isOn: $vm.darkensOtherEmbeds)
                     Toggle("Hold to send", isOn: $vm.holdToSend)
+                    Toggle("Whisper notifications", isOn: $vm.whisperAlerts)
+                } header: {
+                    Text("Chat")
+                } footer: {
+                    Text("Whispers alert right away while the app is open or playing in the background. Otherwise iOS lets the app check every so often, so they can come late. Needs the destiny.gg sign-in.")
                 }
 
                 Section {

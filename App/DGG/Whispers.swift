@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import DGGKit
 
 /// Whispers, as conversations with each person. Signed in on the site, the
 /// inbox there is the record: every conversation, read or not, as on
@@ -114,6 +115,12 @@ final class WhisperBox {
 /// The list of people you've whispered with.
 struct WhispersView: View {
     var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
+    /// A stream tapped in a whisper, which plays behind once this closes.
+    var onLink: (String) -> Void
+    /// Other links open over the conversation, so closing one leaves you
+    /// where you were, ready to reply.
+    @State private var webPage: WebPage?
     @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = []
     @State private var newTo = ""
@@ -142,7 +149,7 @@ struct WhispersView: View {
             .navigationTitle("Whispers")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: String.self) { nick in
-                ConversationView(vm: vm, nick: nick)
+                ConversationView(vm: vm, emotes: emotes, onLink: follow, nick: nick)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -165,8 +172,19 @@ struct WhispersView: View {
                 Button("Cancel", role: .cancel) { newTo = "" }
             }
         }
+        .webSheet($webPage)
         .onAppear { if let startWith, path.isEmpty { path = [startWith] } }
         .task { await vm.refreshWhispers() }
+    }
+
+    private func follow(_ word: String) {
+        if let ref = EmbedRef.scan(word).first, ref.playsInApp || ref.platform == .youtube {
+            onLink(word)
+            return
+        }
+        let text = word.contains("://") ? word : "https://\(word)"
+        guard let url = URL(string: text) else { return }
+        WebPage.open(url) { webPage = $0 }
     }
 
     private func row(_ c: WhisperBox.Conversation) -> some View {
@@ -193,9 +211,11 @@ struct WhispersView: View {
 /// One conversation, with a reply box.
 struct ConversationView: View {
     var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
+    var onLink: (String) -> Void
     let nick: String
-    @State private var draft = ""
-    @FocusState private var typing: Bool
+    /// The same text object each redraw, or emotes would restart.
+    @State private var cache = LineCache()
 
     private var messages: [WhisperBox.Message] {
         vm.whispers.conversations[nick.lowercased()]?.messages ?? []
@@ -211,12 +231,21 @@ struct ConversationView: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            // Tapping the conversation puts the keyboard away, as in chat.
+            .simultaneousGesture(TapGesture().onEnded {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                to: nil, from: nil, for: nil)
+            })
             .onChange(of: messages.last?.id) { _, id in
                 guard let id else { return }
                 withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: .bottom) }
             }
         }
-        .safeAreaInset(edge: .bottom) { replyBar }
+        .safeAreaInset(edge: .bottom) {
+            // The same box as chat: autocomplete, the emote tray, hold to send.
+            Composer(vm: vm, emotes: emotes, onSignIn: {}, whisperTo: nick)
+                .background(.bar)
+        }
         .navigationTitle(nick)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -233,38 +262,68 @@ struct ConversationView: View {
     private func bubble(_ m: WhisperBox.Message) -> some View {
         HStack {
             if m.mine { Spacer(minLength: 50) }
-            Text(m.text)
-                .textSelection(.enabled)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .foregroundStyle(m.mine ? Color.page : Color.primary)
-                .background(m.mine ? Color.primary : Color.raised, in: .rect(cornerRadius: 16))
+            WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation, size: vm.chatFontSize) {
+                ChatFormat.whisper(m.text, from: m.mine ? (vm.accountName ?? "") : nick, mine: m.mine, emotes: emotes)
+            }, onLink: onLink)
+                // Line height leaves its slack above the words, so less on top.
+                .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 10)
+                .foregroundStyle(m.mine ? Color.white : Color.primary)
+                .background(m.mine ? Color.dggBlue : Color.raised, in: .rect(cornerRadius: 16))
             if !m.mine { Spacer(minLength: 50) }
         }
     }
+}
 
-    private var replyBar: some View {
-        HStack(spacing: 8) {
-            TextField(vm.accountName == nil ? "Sign in to whisper" : "Whisper \(nick)",
-                      text: $draft, axis: .vertical)
-                .lineLimit(1...4)
-                .focused($typing)
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(Color.raised, in: .rect(cornerRadius: 20))
-                .disabled(vm.accountName == nil)
-                .onSubmit(send)
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
-            }
-            .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.bar)
+/// A whisper's text, with emotes, as wide as it needs up to the space given,
+/// and links that open when tapped.
+private struct WhisperText: UIViewRepresentable {
+    let attributed: NSAttributedString
+    var onLink: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> ChatTextView {
+        let v = ChatLineLabel.makeTextView(width: 300)
+        v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator,
+                                                      action: #selector(Coordinator.tapped)))
+        return v
     }
 
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if vm.send("/w \(nick) \(text)") { draft = "" }
+    func updateUIView(_ v: ChatTextView, context: Context) {
+        context.coordinator.onLink = onLink
+        v.apply(attributed)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView v: ChatTextView, context: Context) -> CGSize? {
+        let most = proposal.width ?? 300
+        // Short ones hug their words, as a message bubble does.
+        let line = ceil(attributed.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+                                                options: [.usesLineFragmentOrigin], context: nil).width) + 1
+        let w = min(most, line)
+        if v.textContainer.size.width != w {
+            v.textContainer.size.width = w
+            v.setNeedsLayout()
+        }
+        return CGSize(width: w, height: v.height(forWidth: w))
+    }
+
+    final class Coordinator: NSObject {
+        var onLink: (String) -> Void = { _ in }
+
+        @objc func tapped(_ tap: UITapGestureRecognizer) {
+            guard let v = tap.view as? ChatTextView else { return }
+            let p = tap.location(in: v)
+            let manager = v.layoutManager
+            guard manager.numberOfGlyphs > 0 else { return }
+            let glyph = manager.glyphIndex(for: p, in: v.textContainer)
+            let box = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: v.textContainer)
+            guard box.insetBy(dx: -6, dy: -3).contains(p) else { return }
+            let i = manager.characterIndexForGlyph(at: glyph)
+            if i < v.textStorage.length,
+               let link = v.textStorage.attribute(.chatLink, at: i, effectiveRange: nil) as? String {
+                onLink(link)
+            }
+        }
     }
 }
 
@@ -312,15 +371,24 @@ enum SiteInbox {
     private static func date(_ v: Any?) -> Date? {
         if let n = v as? NSNumber { return Date(timeIntervalSince1970: n.doubleValue > 1e11 ? n.doubleValue / 1000 : n.doubleValue) }
         guard let s = v as? String else { return nil }
+        // The inbox and a conversation write times differently:
+        // "2026-12-04T19:32:02+0000" and "2026-12-05T03:09:11.857+00:00".
+        if let d = try? Date(s, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon)) { return d }
+        if let d = try? Date(s, strategy: .iso8601) { return d }
         for f in formats { if let d = f.date(from: s) { return d } }
         return nil
     }
 
-    nonisolated(unsafe) private static let formats: [DateFormatter] = ["yyyy-MM-dd'T'HH:mm:ssZ", "yyyy-MM-dd HH:mm:ss"].map {
+    nonisolated(unsafe) private static let formats: [DateFormatter] = ["yyyy-MM-dd'T'HH:mm:ssZ", "yyyy-MM-dd'T'HH:mm:ss.SSSZZZZZ", "yyyy-MM-dd HH:mm:ss"].map {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = $0
         return f
     }
+}
+
+extension Color {
+    /// destiny.gg's blue, for what you sent.
+    static let dggBlue = Color(red: 0.11, green: 0.42, blue: 0.75)
 }

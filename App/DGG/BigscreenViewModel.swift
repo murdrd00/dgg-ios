@@ -386,6 +386,20 @@ final class BigscreenViewModel {
         didSet { Saved.store(holdToSend, "holdToSend") }
     }
     /// In landscape, the picture runs under the camera instead of stopping short of it.
+    /// Whisper notifications; see `WhisperAlerts`.
+    var whisperAlerts: Bool = WhisperAlerts.on {
+        didSet {
+            WhisperAlerts.on = whisperAlerts
+            WhisperAlerts.setBadge(whispers.unread)
+            if whisperAlerts {
+                Task {
+                    if await WhisperAlerts.askPermission() { WhisperAlerts.scheduleCheck() }
+                    else { whisperAlerts = false }
+                }
+            }
+        }
+    }
+
     var pastCamera: Bool = Saved.value("pastCamera", true) {
         didSet { Saved.store(pastCamera, "pastCamera") }
     }
@@ -488,6 +502,7 @@ final class BigscreenViewModel {
 
     func enteredBackground() {
         inBackground = true
+        WhisperAlerts.scheduleCheck()
         let keeps = selected != nil && selected?.platform != .youtube && shown != nil
             && (backgroundAudio || pipActive)
         if keeps {
@@ -1620,6 +1635,8 @@ final class BigscreenViewModel {
             line.whisper = .received
             pending.append(line)
             whispers.add(l.text, with: l.nick, mine: false, at: l.at)
+            if inBackground { WhisperAlerts.post(from: l.nick, l.text, at: l.at) }
+            else { WhisperAlerts.seen(l.nick, at: l.at) }
 
         case .whisperSent:
             say("Whisper sent")
@@ -1816,9 +1833,9 @@ final class BigscreenViewModel {
         }
         if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, whispers.list.isEmpty {
             let ago = { (m: Double) in Date().addingTimeInterval(-m * 60) }
-            whispers.add("you watching the debate later?", with: "nightowl", mine: false, at: ago(42))
-            whispers.add("yeah on the TV app", with: "nightowl", mine: true, at: ago(40))
-            whispers.add("nice, see you in chat", with: "nightowl", mine: false, at: ago(3))
+            whispers.add(">be me watching the debate later", with: "nightowl", mine: false, at: ago(42))
+            whispers.add("yeah on the TV app PepeLaugh", with: "nightowl", mine: true, at: ago(40))
+            whispers.add("nice OMEGALUL link is destiny.gg/bigscreen", with: "nightowl", mine: false, at: ago(3))
             whispers.add("thanks for the link earlier", with: "sidequest", mine: true, at: ago(300))
         }
         let destiny = EmbedRef(platform: .kick, path: "destiny")

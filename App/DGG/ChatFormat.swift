@@ -73,4 +73,34 @@ enum ChatFormat {
             return out
         }
     }
+
+    /// A whisper's text alone, for a conversation bubble: emotes and links as
+    /// in chat. Yours sit on blue, so their words and links are white.
+    static func whisper(_ text: String, from nick: String, mine: Bool,
+                        emotes: EmoteImageStore) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        // Greentext, as in chat; a paler green on your blue.
+        let color: UIColor = text.hasPrefix(">")
+            ? (mine ? UIColor(red: 0.75, green: 1, blue: 0.6, alpha: 1) : ChatText.greentext)
+            : (mine ? .white : .label)
+        let words = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        var looks = emotes.looks(EmoteContext(username: nick, flairs: [], previousUsername: nil,
+                                              emotes: words.filter(emotes.isEmote)))[...]
+        for (i, word) in words.enumerated() {
+            if i > 0 { out.append(ChatText.plain(" ", color)) }
+            if emotes.isEmote(word), let look = looks.popFirst() {
+                out.append(ChatText.emote(look, store: emotes))
+            } else if ChatText.isLink(word) {
+                let link = NSMutableAttributedString(attributedString: ChatText.link(word))
+                if mine {
+                    let all = NSRange(location: 0, length: link.length)
+                    link.addAttributes([.foregroundColor: UIColor.white, .underlineColor: UIColor.white], range: all)
+                }
+                out.append(link)
+            } else {
+                out.append(ChatText.plain(word, color))
+            }
+        }
+        return out
+    }
 }

@@ -31,7 +31,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         LSApplicationQueriesSchemes: [youtube]
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.murdrd.DGG.whispers]
     settings:
       base:
         SWIFT_VERSION: "5.0"

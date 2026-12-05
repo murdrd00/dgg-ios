@@ -13,7 +13,9 @@ struct ChatLineLabel: UIViewRepresentable {
     let attributed: NSAttributedString
     let width: CGFloat
 
-    func makeUIView(context: Context) -> ChatTextView {
+    func makeUIView(context: Context) -> ChatTextView { Self.makeTextView(width: width) }
+
+    static func makeTextView(width: CGFloat) -> ChatTextView {
         // TextKit 1, which reports where each glyph landed so emote layers can
         // be placed over them. Built by hand because the convenient
         // `init(usingTextLayoutManager:)` skips Swift's stored properties in a
@@ -314,7 +316,13 @@ enum ChatText {
         guard word.contains("."), word.count > 3 else { return false }
         let all = NSRange(location: 0, length: (word as NSString).length)
         return links?.firstMatch(in: word, range: all) != nil
+            || newerDomain?.firstMatch(in: word, range: all) != nil
     }
+
+    /// Apple's link finder misses newer endings, destiny.gg among them.
+    private static let newerDomain = try? NSRegularExpression(
+        pattern: "^(https?://)?([a-z0-9-]+\\.)+(gg|tv|io|me|ly|app|dev|so|sh|xyz|co|live|lol|to)(/\\S*)?$",
+        options: .caseInsensitive)
 
     /// Tapping one is handled by `ChatCell`, which finds this attribute.
     static func link(_ s: String) -> NSAttributedString {
