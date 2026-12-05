@@ -163,7 +163,8 @@ struct PlayerArea: View {
     var onClose: () -> Void
 
     @State private var drag: CGFloat = 0
-    @State private var controls = true
+    /// Hidden until the picture is tapped, so a stream opens clean.
+    @State private var controls = false
     @State private var hideControls: Task<Void, Never>?
     @State private var pipRequest = 0
     @Environment(\.openURL) private var openURL
@@ -208,7 +209,6 @@ struct PlayerArea: View {
         .contentShape(.rect)
         .onTapGesture { toggleControls() }
         .simultaneousGesture(swipe)
-        .onAppear { pokeControls() }
     }
 
     @ViewBuilder
