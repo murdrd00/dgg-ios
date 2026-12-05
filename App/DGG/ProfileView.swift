@@ -9,6 +9,7 @@ struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var card: ProfileCard?
     @State private var loaded = false
+    @State private var siteSignIn = false
 
     private static let editPage = URL(string: "https://www.destiny.gg/profile")!
 
@@ -45,10 +46,28 @@ struct ProfileView: View {
             }
 
             Section {
+                if vm.site.signedIn {
+                    LabeledContent("Whispers", value: "From your inbox")
+                } else {
+                    Button("Sign in on destiny.gg") { siteSignIn = true }
+                }
+            } footer: {
+                if !vm.site.signedIn {
+                    Text("Your Login Key covers chat. Signing in on the site too brings your whole whisper inbox, as on destiny.gg.")
+                }
+            }
+
+            Section {
                 Button("Sign out", role: .destructive) {
                     vm.signOut()
                     dismiss()
                 }
+            }
+        }
+        .sheet(isPresented: $siteSignIn) {
+            SiteSignInView { cookies in
+                vm.signInOnSite(cookies)
+                siteSignIn = false
             }
         }
         .navigationTitle("Profile")
