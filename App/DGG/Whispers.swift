@@ -272,8 +272,11 @@ struct ConversationView: View {
                 // drawn, and the guess left it scrolled into empty space.
                 VStack(spacing: 2) {
                     let all = messages
-                    ForEach(all.indices, id: \.self) { i in
-                        row(all, i).id(all[i].id)
+                    // Each row keeps to its message. By position, a row was handed
+                    // another message when the full history came in, and could
+                    // keep the old one's size: text hung out below its bubble.
+                    ForEach(all.indices.map { (i: $0, id: all[$0].id) }, id: \.id) { item in
+                        row(all, item.i).id(item.id)
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
@@ -456,6 +459,8 @@ private struct WhisperText: UIViewRepresentable {
         let line = ceil(attributed.boundingRect(with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
                                                 options: [.usesLineFragmentOrigin], context: nil).width) + 1
         let w = min(most, line)
+        // Measure this text, not whatever the view last showed.
+        v.apply(attributed)
         if v.textContainer.size.width != w {
             v.textContainer.size.width = w
             v.setNeedsLayout()
