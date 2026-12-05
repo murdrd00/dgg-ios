@@ -348,7 +348,9 @@ enum ChatText {
         return s
     }()
 
-    static let greentext = readable(UIColor(red: 0x6c / 255, green: 0xa5 / 255, blue: 0x28 / 255, alpha: 1))
+    static let siteGreentext = UIColor(red: 0x6c / 255, green: 0xa5 / 255, blue: 0x28 / 255, alpha: 1)
+    /// The site's, or the colour from Glorp's look profile.
+    static var greentext = readable(siteGreentext)
 
     /// The site's colours are all chosen for a dark page, and pale ones vanish on
     /// a light one. In light mode this darkens them until they can be read.
@@ -363,9 +365,13 @@ enum ChatText {
         }
     }
 
+    /// Glorp's look profile's colour for lines that mention you. It's picked
+    /// for a dark page, so light mode keeps its own pale one.
+    static var glorpMention: UIColor?
+
     /// The site's `$color-chat-highlight`, with a pale match for light mode.
     static let highlight = UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(red: 0x06 / 255, green: 0x26 / 255, blue: 0x3e / 255, alpha: 1)
+        ? glorpMention ?? UIColor(red: 0x06 / 255, green: 0x26 / 255, blue: 0x3e / 255, alpha: 1)
         : UIColor(red: 0.83, green: 0.92, blue: 0.99, alpha: 1) }
 
     static func uiColor(hex: String?) -> UIColor {

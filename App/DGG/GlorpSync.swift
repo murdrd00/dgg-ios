@@ -33,6 +33,21 @@ final class GlorpSync {
     private(set) var hiddenPhrases: [String] = [] { didSet { traps = hiddenPhrases.compactMap(Trap.init) } }
     @ObservationIgnored private var traps: [Trap] = []
 
+    /// What Glorp does with chat from people watching a stream, by
+    /// "platform/id" in lower case. Only one stream can be "only".
+    private(set) var streamRules: [String: StreamRule] = [:]
+    /// This app's look profile's colours, as "#rrggbb": the background of
+    /// lines that mention you, and greentext's colour.
+    private(set) var mentionColor: String?
+    private(set) var greentextColor: String?
+    /// Goes up when those change, so drawn lines are drawn again.
+    private(set) var looks = 0
+
+    enum StreamRule: Equatable { case hide, only, highlight(String) }
+
+    /// The look profile this app reads (Glorp's are `browser` and `mobile`).
+    static let profile = "mobile"
+
     /// The app's "Darken other embeds' chat", which Glorp calls other streams.
     @ObservationIgnored var darkens: () -> Bool = { true }
     @ObservationIgnored var setDarkens: (Bool) -> Void = { _ in }
@@ -44,6 +59,7 @@ final class GlorpSync {
     private enum Key {
         static let nick = "glorp.nick", snapshot = "glorp.snapshot"
         static let icons = "glorp.icons", flairs = "glorp.flairs", phrases = "glorp.phrases"
+        static let shown = "glorp.shown"
     }
     private static let every: TimeInterval = 5 * 60, retry: TimeInterval = 60
 
@@ -53,14 +69,31 @@ final class GlorpSync {
         hiddenFlairs = Set(d.stringArray(forKey: Key.flairs) ?? [])
         hiddenPhrases = d.stringArray(forKey: Key.phrases) ?? []
         traps = hiddenPhrases.compactMap(Trap.init)
+        if let data = d.data(forKey: Key.shown),
+           case .object(let o)? = try? JSONDecoder().decode(JSON.self, from: data) { show(o) }
     }
 
     var connected: Bool { nick != nil }
 
-    /// Whether a message is hidden by a phrase from Glorp. Your own always show.
-    func hides(_ text: String, from sender: String, me: String?) -> Bool {
-        guard !traps.isEmpty, sender.lowercased() != me?.lowercased() else { return false }
-        return traps.contains { $0.catches(text) }
+    /// Whether a message is hidden by a phrase or a stream's rule from Glorp.
+    /// Your own always show, and a rule never hides one that mentions you.
+    func hides(_ line: ChatLine, me: String?, mentionsMe: Bool) -> Bool {
+        guard line.nick.lowercased() != me?.lowercased() else { return false }
+        if traps.contains(where: { $0.catches(line.text) }) { return true }
+        guard !streamRules.isEmpty, !mentionsMe, let on = Self.stream(line.watching) else { return false }
+        if streamRules[on] == .hide { return true }
+        return streamRules.contains { $0.value == .only && $0.key != on }
+    }
+
+    /// The colour Glorp highlights this person's stream in, if it does.
+    func highlight(_ watching: Watching?) -> String? {
+        guard !streamRules.isEmpty, let on = Self.stream(watching),
+              case .highlight(let hex)? = streamRules[on] else { return nil }
+        return hex
+    }
+
+    private static func stream(_ w: Watching?) -> String? {
+        w.map { "\($0.platform)/\($0.id)".lowercased() }
     }
 
     // MARK: - Running
@@ -241,6 +274,42 @@ final class GlorpSync {
         let here = current()
         for (k, vt) in merged where here[k] != nil && here[k] != vt.value { take(k, vt.value) }
         UserDefaults.standard.set(try? JSONEncoder().encode(Self.encode(merged)), forKey: Key.snapshot)
+        let look = "look.\(Self.profile)."
+        let shown = merged.filter { $0.key == "streamRules" || $0.key.hasPrefix(look) }.mapValues(\.value)
+        show(shown)
+        UserDefaults.standard.set(try? JSONEncoder().encode(JSON.object(shown)), forKey: Key.shown)
+    }
+
+    /// Takes the settings this app only shows, keeping only values it can read.
+    private func show(_ o: [String: JSON]) {
+        var rules: [String: StreamRule] = [:]
+        if case .object(let r)? = o["streamRules"] {
+            for (k, v) in r {
+                guard case .string(let rule) = v, k.wholeMatch(of: /[a-zA-Z]+\/[\w.:-]{1,80}/) != nil else { continue }
+                let lower = rule.lowercased()
+                if lower == "hide" { rules[k.lowercased()] = .hide }
+                else if lower == "only", !rules.values.contains(.only) { rules[k.lowercased()] = .only }
+                else if lower.hasPrefix("highlight:"), let hex = Self.hex(String(lower.dropFirst(10))) {
+                    rules[k.lowercased()] = .highlight(hex)
+                }
+            }
+        }
+        if rules != streamRules { streamRules = rules }
+        func colour(_ name: String) -> String? {
+            if case .string(let s)? = o["look.\(Self.profile).\(name)"] { return Self.hex(s) }
+            return nil
+        }
+        let mention = colour("mentionColor"), green = colour("greentextColor")
+        guard mention != mentionColor || green != greentextColor else { return }
+        mentionColor = mention
+        greentextColor = green
+        ChatText.greentext = ChatText.readable(green.map { ChatText.uiColor(hex: $0) } ?? ChatText.siteGreentext)
+        ChatText.glorpMention = mention.map { ChatText.uiColor(hex: $0) }
+        looks += 1
+    }
+
+    private static func hex(_ s: String) -> String? {
+        s.wholeMatch(of: /#[0-9a-fA-F]{6}/) != nil ? s.lowercased() : nil
     }
 
     func sync() async {

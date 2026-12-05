@@ -83,6 +83,7 @@ final class ChatCell: UITableViewCell {
         text.apply(s)
         contentView.alpha = 1
         contentView.backgroundColor = nil
+        bar.isHidden = true
         box.isHidden = false
         box.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         megaphone.isHidden = false
@@ -91,14 +92,29 @@ final class ChatCell: UITableViewCell {
     }
 
     func show(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat,
-              dimmed: Bool, highlighted: Bool) {
+              dimmed: Bool, highlighted: Bool, stream: UIColor? = nil) {
         box.isHidden = true
         megaphone.isHidden = true
+        bar.isHidden = stream == nil
+        bar.backgroundColor = stream?.cgColor
+        bar.frame = CGRect(x: 0, y: 0, width: 3, height: contentView.bounds.height)
         text.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         text.apply(s)
         contentView.alpha = dimmed ? 0.32 : 1
-        contentView.backgroundColor = highlighted ? ChatText.highlight : nil
+        contentView.backgroundColor = highlighted ? ChatText.highlight : stream?.withAlphaComponent(0.18)
+    }
+
+    /// The left edge of a line Glorp highlights for the stream its sender watches.
+    private lazy var bar: CALayer = {
+        let l = CALayer()
+        contentView.layer.addSublayer(l)
+        return l
+    }()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !bar.isHidden { bar.frame.size.height = contentView.bounds.height }
     }
 
     enum Target { case link(String), user(String) }
@@ -329,9 +345,15 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
     // MARK: - Rows
 
     private func text(_ item: ChatItem) -> NSAttributedString {
-        lines.string(id: item.id, generation: emotes.generation, size: vm.chatFontSize) {
+        lines.string(id: item.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
             ChatFormat.attributed(item, emotes: emotes)
         }
+    }
+
+    /// Glorp's highlight for chat from people watching a stream.
+    private func streamColor(_ item: ChatItem) -> UIColor? {
+        guard case .message(let dl) = item, let hex = vm.glorp.highlight(dl.line.watching) else { return nil }
+        return ChatText.uiColor(hex: hex)
     }
 
     private var textWidth: CGFloat { max(40, layoutWidth - Self.inset * 2) }
@@ -357,7 +379,8 @@ final class ChatListController: UIViewController, UITableViewDelegate, UIGesture
             c.showBoxed(text(item), width: textWidth, height: height(id) - gap * 2, top: gap)
         } else {
             c.show(text(item), width: textWidth, height: height(id) - Self.rowGap, top: Self.rowGap / 2,
-                   dimmed: dimmed, highlighted: vm.isHighlighted(item))
+                   dimmed: dimmed, highlighted: vm.isHighlighted(item),
+                   stream: streamColor(item))
         }
         return c
     }

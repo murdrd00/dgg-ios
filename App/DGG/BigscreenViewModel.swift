@@ -731,12 +731,17 @@ final class BigscreenViewModel {
         if d.whisper == .received { return true }
         if d.whisper == .sent || isMe(d.line.nick) { return false }
         if isHighlighted(d.line.nick) { return true }
-        guard let me = accountName, d.line.text.localizedCaseInsensitiveContains(me) else { return false }
+        return mentionsMe(d.line.text)
+    }
+
+    /// Says your name, as a word; links don't count.
+    func mentionsMe(_ text: String) -> Bool {
+        guard let me = accountName, text.localizedCaseInsensitiveContains(me) else { return false }
         if mentionPattern?.nick != me {
             let pattern = "\\b" + NSRegularExpression.escapedPattern(for: me) + "\\b"
             mentionPattern = (me, try? NSRegularExpression(pattern: pattern, options: .caseInsensitive))
         }
-        let text = d.line.text.split(separator: " ").map(String.init)
+        let text = text.split(separator: " ").map(String.init)
             .filter { !ChatText.isLink($0) }.joined(separator: " ")
         let all = NSRange(location: 0, length: (text as NSString).length)
         return mentionPattern?.regex?.firstMatch(in: text, range: all) != nil
@@ -1487,7 +1492,7 @@ final class BigscreenViewModel {
     }
 
     private func hiddenByGlorp(_ l: ChatLine) -> Bool {
-        glorp.hides(l.text, from: l.nick, me: accountName)
+        glorp.hides(l, me: accountName, mentionsMe: isHighlighted(l.nick) || mentionsMe(l.text))
     }
 
     /// Replayed lines get new ids, so this is what says they're the same line.

@@ -926,7 +926,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Glorp sync")
                 } footer: {
-                    Text("Name icons, hidden phrases, hidden flairs and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                    Text("Name icons, hidden phrases and flairs, stream rules, mention and greentext colours and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
                          + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
                 }
 
