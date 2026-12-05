@@ -982,6 +982,11 @@ struct SettingsView: View {
                     }
                     Toggle("Darken other embeds' chat", isOn: $vm.darkensOtherEmbeds)
                     Toggle("Hold to send", isOn: $vm.holdToSend)
+                    NavigationLink {
+                        IgnoredList(vm: vm)
+                    } label: {
+                        LabeledContent("Ignored", value: vm.ignored.isEmpty ? "No one" : "\(vm.ignored.count)")
+                    }
                     Toggle("Whisper notifications", isOn: $vm.whisperAlerts)
                 } header: {
                     Text("Chat")
@@ -995,6 +1000,7 @@ struct SettingsView: View {
                     }
                     Toggle("Latency counter", isOn: $vm.latencyShown)
                     Toggle("Keep playing in the background", isOn: $vm.backgroundAudio)
+                    Toggle("Media controls skip YouTube", isOn: $vm.mediaControlsSkipYouTube)
                     Toggle("Picture in Picture on leaving", isOn: $vm.pipOnLeave)
                     Toggle("Minimize latency", isOn: $vm.minimizesLatency)
                     Toggle("Follow hosts", isOn: $vm.followsHosts)
@@ -1004,19 +1010,6 @@ struct SettingsView: View {
                     Text("Streams")
                 } footer: {
 Text("Video past the camera runs the picture under the Dynamic Island in landscape. Minimize latency is Kick only. Extra buffer plays about 20 seconds behind on mobile data to ride out dead spots. Auto volume is Kick and Twitch.")
-                }
-
-                if !vm.ignored.isEmpty {
-                    Section("Ignored") {
-                        ForEach(vm.ignored.sorted(), id: \.self) { nick in
-                            HStack {
-                                Text(nick)
-                                Spacer()
-                                Button("Unignore") { vm.setIgnored(nick, false) }
-                                    .buttonStyle(.borderless)
-                            }
-                        }
-                    }
                 }
 
                 Section {
@@ -1052,5 +1045,27 @@ Text("Video past the camera runs the picture under the Dynamic Island in landsca
         // Here as well as on the sheet, so the tint follows a theme picked
         // while the sheet is open.
         .glorpLook(vm.glorp.theme)
+    }
+}
+
+/// Everyone you've ignored, to take back with a swipe.
+struct IgnoredList: View {
+    var vm: BigscreenViewModel
+
+    var body: some View {
+        List {
+            if vm.ignored.isEmpty {
+                Text("No one. Tap a name in chat, then Ignore.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(vm.ignored.sorted(), id: \.self) { nick in
+                Text(nick)
+                    .swipeActions {
+                        Button("Unignore") { vm.setIgnored(nick, false) }.tint(.blue)
+                    }
+            }
+        }
+        .navigationTitle("Ignored")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

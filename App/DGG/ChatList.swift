@@ -91,6 +91,10 @@ final class ChatCell: UITableViewCell {
                                  y: top + (height - Self.icon) / 2, width: Self.icon, height: Self.icon)
     }
 
+    /// A line about you from someone watching something else. Still a little
+    /// greyed, but at the usual dimming it couldn't be read at all.
+    static let dimmedHighlight: CGFloat = 0.72
+
     func show(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat,
               dimmed: Bool, highlighted: Bool, stream: UIColor? = nil) {
         box.isHidden = true
@@ -103,7 +107,7 @@ final class ChatCell: UITableViewCell {
         text.textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         text.apply(s)
-        contentView.alpha = dimmed ? 0.32 : 1
+        contentView.alpha = dimmed ? (highlighted ? Self.dimmedHighlight : 0.32) : 1
         contentView.backgroundColor = highlighted ? ChatText.highlight : stream?.withAlphaComponent(0.18)
     }
 

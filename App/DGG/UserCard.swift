@@ -24,22 +24,72 @@ struct UserCard: View {
         Color(uiColor: ChatText.uiColor(hex: said.first?.style.colorHex))
     }
 
+    /// Their Membership Card, from their public profile page. Nil until it
+    /// loads, and for someone without one.
+    @State private var card: ProfileCard?
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(nick).font(.title3.weight(.bold)).foregroundStyle(nameColor)
-                if !flairs.isEmpty {
-                    Text(flairs.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(nick).font(.title3.weight(.bold)).foregroundStyle(nameColor)
+                    if !flairs.isEmpty {
+                        Text(flairs.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
+                watchingRow
+                actions
+                if let card {
+                    IDCard(card: card)
+                        // Room for the near edge as it swings round mid-flip.
+                        .padding(.vertical, 10)
+                        .transition(.opacity)
+                }
+                Divider()
+                history
             }
-            actions
-            Divider()
-            history
+            .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 18)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(.horizontal, 18).padding(.top, 22)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .scrollIndicators(.hidden)
+        .task(id: nick) {
+            let loaded = await ProfileCard.load(name: nick)
+            withAnimation(.easeOut(duration: 0.2)) { card = loaded }
+        }
         .webSheet($webPage)
+    }
+
+    /// What they have open on the Big Screen. A tap goes there too.
+    @ViewBuilder
+    private var watchingRow: some View {
+        if let ref = vm.watching(nick) {
+            let here = ref == vm.selected
+            Button {
+                vm.isWatching = true
+                vm.select(ref)
+                dismiss()
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Watching").foregroundStyle(.secondary)
+                    PlatformIcon(platform: ref.platform).frame(width: 14, height: 14)
+                    Text(vm.name(for: ref)).fontWeight(.semibold).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if here {
+                        Text("Same as you").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 12).frame(height: 40)
+                .background(Color.raised, in: .rect(cornerRadius: 12))
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(here)
+        }
     }
 
     private var actions: some View {
@@ -84,27 +134,23 @@ struct UserCard: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
     private var history: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if stalking {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else if stalkFailed {
-                    note(vm.signedIn ? "The site didn't answer. Try again later."
-                                        : "Sign in to stalk someone.")
-                }
-                if let stalked {
-                    if stalked.isEmpty { note("No messages from \(nick).") }
-                    ForEach(stalked.reversed()) { line(text: $0.text, at: $0.at) }
-                } else {
-                    if said.isEmpty, !stalking, !stalkFailed { note("Nothing from \(nick) in this session.") }
-                    ForEach(said) { line(text: $0.line.text, at: $0.line.at) }
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            if stalking {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if stalkFailed {
+                note(vm.signedIn ? "The site didn't answer. Try again later."
+                                    : "Sign in to stalk someone.")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let stalked {
+                if stalked.isEmpty { note("No messages from \(nick).") }
+                ForEach(stalked.reversed()) { line(text: $0.text, at: $0.at) }
+            } else {
+                if said.isEmpty, !stalking, !stalkFailed { note("Nothing from \(nick) in this session.") }
+                ForEach(said) { line(text: $0.line.text, at: $0.line.at) }
+            }
         }
-        .scrollIndicators(.hidden)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func note(_ text: String) -> some View {

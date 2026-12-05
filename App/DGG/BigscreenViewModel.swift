@@ -468,9 +468,22 @@ final class BigscreenViewModel {
     var backgroundAudio: Bool = Saved.value("backgroundAudio", true) {
         didSet { Saved.store(backgroundAudio, "backgroundAudio") }
     }
+    /// Next and previous from outside the app skip YouTube, which can't play
+    /// with the phone locked.
+    var mediaControlsSkipYouTube: Bool = Saved.value("mediaControlsSkipYouTube", true) {
+        didSet {
+            Saved.store(mediaControlsSkipYouTube, "mediaControlsSkipYouTube")
+            updateNowPlaying()
+        }
+    }
     var pipOnLeave: Bool = Saved.value("pipOnLeave", true) {
         didSet { Saved.store(pipOnLeave, "pipOnLeave") }
     }
+    /// Pinch zoom on the picture, and where it's been moved to. Kept here so it
+    /// stays through a change of stream, until it's pinched back out.
+    var videoZoom: CGFloat = 1
+    var videoPan: CGSize = .zero
+
     var pipActive = false {
         didSet { applyQuality() }
     }
@@ -488,8 +501,8 @@ final class BigscreenViewModel {
         play: { [weak self] in self?.resumeListening() },
         pause: { [weak self] in self?.pauseListening() },
         toggle: { [weak self] in self?.togglePause() },
-        next: { [weak self] in self?.step(1) },
-        previous: { [weak self] in self?.step(-1) })
+        next: { [weak self] in self?.remoteStep(1) },
+        previous: { [weak self] in self?.remoteStep(-1) })
 
     /// Nobody is looking at the picture, so don't download one.
     private var wantsAudioOnly: Bool { audioMode || (inBackground && !pipActive) }
@@ -554,26 +567,52 @@ final class BigscreenViewModel {
         }
     }
 
+    /// Names the stream just picked, not the one still on screen while it
+    /// loads, so the lock screen and the car show where a skip went at once.
     private func updateNowPlaying() {
-        guard let shown else {
+        // YouTube plays in a web page, not through the players behind this.
+        guard let current = selected ?? shown, current.platform != .youtube else {
             followRadio(false)
             nowPlaying.clear()
             return
         }
-        followRadio(shown.platform == .kick && shown.path.lowercased() == DGGRadio.channel)
-        let list = switchableEmbeds
-        let at = list.firstIndex { $0.ref == selected }
-        let song = radioTrack
-        nowPlaying.show(title: song?.title ?? name(for: shown),
-                        subtitle: song?.artist ?? titles[shown.token] ?? "destiny.gg",
+        if let shown {
+            followRadio(shown.platform == .kick && shown.path.lowercased() == DGGRadio.channel)
+        } else {
+            followRadio(false)
+        }
+        // The song belongs to what's playing, so not while the next one loads.
+        let song = shown == current ? radioTrack : nil
+        nowPlaying.show(title: song?.title ?? name(for: current),
+                        subtitle: song?.artist ?? titles[current.token] ?? "destiny.gg",
                         album: song.map { s in
-                            [name(for: shown), s.requestedBy.map { "queued by \($0)" }]
+                            [name(for: current), s.requestedBy.map { "queued by \($0)" }]
                                 .compactMap { $0 }.joined(separator: " · ")
                         },
                         artwork: song == nil ? nil : radioArt,
                         playing: engineActive ? !userPaused : player.timeControlStatus != .paused,
-                        canGoNext: at.map { $0 + 1 < list.count } ?? false,
-                        canGoBack: at.map { $0 > 0 } ?? false)
+                        canGoNext: remoteTarget(1) != nil,
+                        canGoBack: remoteTarget(-1) != nil)
+    }
+
+    /// Where next or previous on the lock screen, Control Center or in the car
+    /// goes. YouTube plays in a web page, which stops while the phone is locked,
+    /// so those controls pass over it unless that's turned off.
+    private func remoteTarget(_ delta: Int) -> EmbedRef? {
+        let list = switchableEmbeds
+        var i = (list.firstIndex { $0.ref == selected } ?? (delta > 0 ? -1 : list.count)) + delta
+        while list.indices.contains(i) {
+            let ref = list[i].ref
+            if !mediaControlsSkipYouTube || ref.platform != .youtube { return ref }
+            i += delta
+        }
+        return nil
+    }
+
+    private func remoteStep(_ delta: Int) {
+        guard let ref = remoteTarget(delta) else { return }
+        select(ref)
+        updateNowPlaying()
     }
 
     // MARK: - dggJams songs
@@ -955,6 +994,9 @@ final class BigscreenViewModel {
     private let client = ChatClient()
     /// Only used when the site's feed can't be reached.
     private let tracker = EmbedTracker()
+
+    /// What someone in chat is watching, for their user card.
+    func watching(_ nick: String) -> EmbedRef? { tracker.watching(nick) }
     private let embedFeed = EmbedFeed()
     private var feedTask: Task<Void, Never>?
     /// The site's list. Nil until it arrives, and the app falls back to working
@@ -2230,6 +2272,7 @@ final class BigscreenViewModel {
         if stagePoster != nil { return }
         #endif
         selected = ref
+        updateNowPlaying()
         playerError = nil
         wantsQuality = quality
         userPaused = false

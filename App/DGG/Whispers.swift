@@ -244,6 +244,22 @@ struct ConversationView: View {
     let nick: String
     /// The same text object each redraw, or emotes would restart.
     @State private var cache = LineCache()
+    /// How far the bubbles are pulled aside to show their times, as in
+    /// Messages. Follows the drag, and springs back on letting go.
+    @State private var reveal: CGFloat = 0
+    @State private var revealing = false
+    private static let timeWidth: CGFloat = 64
+
+    /// Past the times' width it gives way, rather than stopping dead.
+    private func pull(_ distance: CGFloat) {
+        let d = max(0, distance)
+        reveal = d < Self.timeWidth ? d : Self.timeWidth + (d - Self.timeWidth) * 0.15
+    }
+
+    private func letGo() {
+        revealing = false
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) { reveal = 0 }
+    }
 
     private var messages: [WhisperBox.Message] {
         vm.whispers.conversations[nick.lowercased()]?.messages ?? []
@@ -267,6 +283,18 @@ struct ConversationView: View {
             // The full history comes in after it opens: stay on the newest.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
+            // Dragged left, the times slide in, as in Messages. Only a
+            // mostly sideways drag, so scrolling up and down is left alone.
+            .simultaneousGesture(DragGesture(minimumDistance: 12)
+                .onChanged { v in
+                    if !revealing {
+                        guard v.translation.width < 0,
+                              abs(v.translation.width) > abs(v.translation.height) else { return }
+                        revealing = true
+                    }
+                    pull(-v.translation.width)
+                }
+                .onEnded { _ in letGo() })
             // Tapping the conversation puts the keyboard away, as in chat.
             .simultaneousGesture(TapGesture().onEnded {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
@@ -329,6 +357,19 @@ struct ConversationView: View {
     }
 
     private func bubble(_ m: WhisperBox.Message, tail: Bool) -> some View {
+        bubbleBody(m, tail: tail)
+            .offset(x: -reveal)
+            .overlay(alignment: .trailing) {
+                Text(m.at, format: .dateTime.hour().minute())
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .offset(x: Self.timeWidth - reveal)
+                    .opacity(Double(min(1, reveal / Self.timeWidth)))
+            }
+    }
+
+    private func bubbleBody(_ m: WhisperBox.Message, tail: Bool) -> some View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 60) }
             WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {

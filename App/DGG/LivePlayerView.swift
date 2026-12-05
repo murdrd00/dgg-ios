@@ -28,6 +28,10 @@ struct LivePlayerView: UIViewRepresentable {
         var pip: AVPictureInPictureController?
         var seenRequest = 0
         private var readyObserver: NSKeyValueObservation?
+        /// Floated by itself as the app went away, rather than by the button.
+        /// Only that kind closes again when the app comes back, so it's seamless.
+        private var startedOnLeave = false
+        private var returnObserver: NSObjectProtocol?
 
         func setUpPip() {
             guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
@@ -37,13 +41,28 @@ struct LivePlayerView: UIViewRepresentable {
             controller.requiresLinearPlayback = true
             controller.delegate = self
             pip = controller
+            returnObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.startedOnLeave else { return }
+                    self.startedOnLeave = false
+                    self.pip?.stopPictureInPicture()
+                }
+            }
+        }
+
+        deinit {
+            if let returnObserver { NotificationCenter.default.removeObserver(returnObserver) }
         }
 
         func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+            startedOnLeave = UIApplication.shared.applicationState != .active
             onPipChange(true)
         }
 
         func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+            startedOnLeave = false
             onPipChange(false)
         }
 

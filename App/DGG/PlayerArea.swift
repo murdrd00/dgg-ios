@@ -168,6 +168,12 @@ struct PlayerArea: View {
     @State private var hideControls: Task<Void, Never>?
     @State private var pipRequest = 0
     @Environment(\.openURL) private var openURL
+    /// The zoom and pan as each gesture began, which it builds on.
+    @State private var zoomBase: CGFloat = 1
+    @State private var panBase: CGSize = .zero
+    @State private var pinching = false
+    @State private var size: CGSize = .zero
+    private static let maxZoom: CGFloat = 5
 
     private static let toSwitch: CGFloat = 110
 
@@ -207,20 +213,66 @@ struct PlayerArea: View {
         }
         .clipped()
         .contentShape(.rect)
+        .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
         .onTapGesture { toggleControls() }
         .simultaneousGesture(swipe)
+        .simultaneousGesture(pinch)
+    }
+
+    // MARK: - Zoom
+
+    /// YouTube's player is a web page with its own pinching.
+    private var zoomable: Bool { !isYouTube }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                guard zoomable else { return }
+                if !pinching {
+                    pinching = true
+                    zoomBase = vm.videoZoom
+                    drag = 0
+                }
+                vm.videoZoom = min(max(zoomBase * value.magnification, 0.85), Self.maxZoom)
+                vm.videoPan = clamped(vm.videoPan)
+            }
+            .onEnded { _ in
+                pinching = false
+                withAnimation(.snappy(duration: 0.25)) {
+                    if vm.videoZoom < 1.04 { resetZoom() } else { vm.videoPan = clamped(vm.videoPan) }
+                }
+                panBase = vm.videoPan
+            }
+    }
+
+    /// Never so far that the picture's edge comes away from the player's.
+    private func clamped(_ p: CGSize) -> CGSize {
+        let x = max(0, (vm.videoZoom - 1) * size.width / 2)
+        let y = max(0, (vm.videoZoom - 1) * size.height / 2)
+        return CGSize(width: min(max(p.width, -x), x), height: min(max(p.height, -y), y))
+    }
+
+    private func resetZoom() {
+        vm.videoZoom = 1
+        vm.videoPan = .zero
+        panBase = .zero
     }
 
     @ViewBuilder
     private var picture: some View {
         ZStack {
-            ForEach(0..<2, id: \.self) { i in
-                LivePlayerView(player: vm.players[i], isCurrent: i == vm.active,
-                               pipOnLeave: vm.pipOnLeave, pipRequest: pipRequest,
-                               onPipChange: { vm.pipActive = $0 }) { vm.setDisplayReady($0, player: i) }
-                    .opacity(vm.fadingOut == i ? 0 : 1)
-                    .zIndex(i == vm.top ? 1 : 0)
+            // Only the video zooms: the spinner and buttons over it stay put.
+            ZStack {
+                ForEach(0..<2, id: \.self) { i in
+                    LivePlayerView(player: vm.players[i], isCurrent: i == vm.active,
+                                   pipOnLeave: vm.pipOnLeave, pipRequest: pipRequest,
+                                   onPipChange: { vm.pipActive = $0 }) { vm.setDisplayReady($0, player: i) }
+                        .opacity(vm.fadingOut == i ? 0 : 1)
+                        .zIndex(i == vm.top ? 1 : 0)
+                }
             }
+            .scaleEffect(vm.videoZoom)
+            .offset(vm.videoPan)
             #if DEBUG
             if let poster = vm.stagePoster {
                 Image(uiImage: poster).resizable().scaledToFit().zIndex(3)
@@ -303,6 +355,11 @@ struct PlayerArea: View {
                     // Its own app, for anything this player won't do.
                     roundButton("arrow.up.forward.app") { openURL(page) }
                 }
+                if vm.videoZoom > 1 {
+                    roundButton("arrow.down.right.and.arrow.up.left") {
+                        withAnimation(.snappy(duration: 0.25)) { resetZoom() }
+                    }
+                }
                 if !isYouTube {
                     roundButton("headphones") {
                         withAnimation(.snappy(duration: 0.25)) { vm.audioOnly = true }
@@ -353,11 +410,22 @@ struct PlayerArea: View {
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
+                guard !pinching else { return }
+                // Zoomed in, a finger moves the picture rather than switching stream.
+                if vm.videoZoom > 1 {
+                    vm.videoPan = clamped(CGSize(width: panBase.width + value.translation.width,
+                                                 height: panBase.height + value.translation.height))
+                    return
+                }
                 // Mostly-vertical drags aren't for this.
                 guard drag != 0 || abs(value.translation.width) > abs(value.translation.height) else { return }
                 drag = value.translation.width
             }
             .onEnded { value in
+                if vm.videoZoom > 1 {
+                    panBase = vm.videoPan
+                    return
+                }
                 let flicked = abs(value.predictedEndTranslation.width) > Self.toSwitch * 2
                 if drag != 0, abs(drag) >= Self.toSwitch || flicked {
                     vm.step(drag < 0 ? 1 : -1)
