@@ -150,6 +150,13 @@ struct WhispersView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                // Everything that's named you, beside who's written to you.
+                NavigationLink {
+                    MentionsView(vm: vm, emotes: emotes)
+                } label: {
+                    Label("Mentions", systemImage: "at")
+                }
+                .listRowBackground(Look.theme.map { Color(uiColor: $0.surface) })
                 if vm.whispers.list.isEmpty {
                     Text(vm.site.signedIn ? "No whispers yet."
                          : "Sign in on destiny.gg in Settings to see your whole inbox. Until then, whispers that come while the app is open show here.")

@@ -173,6 +173,8 @@ struct PlayerArea: View {
     @State private var panBase: CGSize = .zero
     @State private var pinching = false
     @State private var size: CGSize = .zero
+    /// The picture inside black bars burned into the stream, and the frame's size.
+    @State private var bars: (crop: CGRect, frame: CGSize)?
     private static let maxZoom: CGFloat = 5
 
     private static let toSwitch: CGFloat = 110
@@ -214,6 +216,9 @@ struct PlayerArea: View {
         .clipped()
         .contentShape(.rect)
         .onGeometryChange(for: CGSize.self, of: \.size) { size = $0 }
+        // A new stream is looked at afresh.
+        .onChange(of: vm.selected) { _, _ in bars = nil }
+        .onChange(of: vm.cropsBars) { _, on in if !on { withAnimation(.easeInOut(duration: 0.4)) { bars = nil } } }
         .onTapGesture { toggleControls() }
         .simultaneousGesture(swipe)
         .simultaneousGesture(pinch)
@@ -252,6 +257,32 @@ struct PlayerArea: View {
         return CGSize(width: min(max(p.width, -x), x), height: min(max(p.height, -y), y))
     }
 
+    /// How much bigger the picture inside the bars fits than the whole frame.
+    private var barFit: (scale: CGFloat, fit: CGFloat)? {
+        guard let bars, bars.frame.width > 0, bars.frame.height > 0, size.width > 0, size.height > 0,
+              bars.crop.width > 0, bars.crop.height > 0 else { return nil }
+        let s = bars.frame
+        let whole = min(size.width / s.width, size.height / s.height)
+        let inner = min(size.width / (s.width * bars.crop.width), size.height / (s.height * bars.crop.height))
+        return (inner / whole, inner)
+    }
+
+    private var barScale: CGFloat { barFit?.scale ?? 1 }
+
+    /// Moves the picture inside the bars to the middle, for bars that aren't even.
+    private var barShift: CGSize {
+        guard let bars, let fit = barFit?.fit else { return .zero }
+        return CGSize(width: -(bars.crop.midX - 0.5) * bars.frame.width * fit,
+                      height: -(bars.crop.midY - 0.5) * bars.frame.height * fit)
+    }
+
+    private func noteBars(_ crop: CGRect?, _ frame: CGSize, player i: Int) {
+        guard i == vm.active else { return }
+        let next = crop.map { (crop: $0, frame: frame) }
+        guard next?.crop != bars?.crop || next?.frame != bars?.frame else { return }
+        withAnimation(.easeInOut(duration: 0.6)) { bars = next }
+    }
+
     private func resetZoom() {
         vm.videoZoom = 1
         vm.videoPan = .zero
@@ -266,11 +297,16 @@ struct PlayerArea: View {
                 ForEach(0..<2, id: \.self) { i in
                     LivePlayerView(player: vm.players[i], isCurrent: i == vm.active,
                                    pipOnLeave: vm.pipOnLeave, pipRequest: pipRequest,
-                                   onPipChange: { vm.pipActive = $0 }) { vm.setDisplayReady($0, player: i) }
+                                   onPipChange: { vm.pipActive = $0 },
+                                   cropsBars: vm.cropsBars && i == vm.active,
+                                   onCrop: { noteBars($0, $1, player: i) }) { vm.setDisplayReady($0, player: i) }
                         .opacity(vm.fadingOut == i ? 0 : 1)
                         .zIndex(i == vm.top ? 1 : 0)
                 }
             }
+            // Past any black bars first, then the pinch on top of that.
+            .scaleEffect(barScale)
+            .offset(barShift)
             .scaleEffect(vm.videoZoom)
             .offset(vm.videoPan)
             #if DEBUG

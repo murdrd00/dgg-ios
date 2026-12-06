@@ -6,6 +6,7 @@ import DGGKit
 struct UserCard: View {
     let nick: String
     var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
 
     @Environment(\.dismiss) private var dismiss
     /// Nil until Stalk is pressed.
@@ -19,9 +20,22 @@ struct UserCard: View {
             .suffix(10).reversed()
     }
 
-    private var flairs: [String] { said.first?.style.labels ?? [] }
+    /// The site's word on them: what they're watching, when they joined.
+    @State private var lookup: UserInfo.Lookup?
+
+    private var info: UserInfo? {
+        if case .found(let i) = lookup { return i }
+        return nil
+    }
+
+    /// From what they've said here, or the site's lookup for someone who hasn't.
+    private var style: FlairStyle {
+        if let s = said.first?.style { return s }
+        return info.map { vm.style(features: $0.features) } ?? .plain
+    }
+    private var flairs: [String] { style.labels }
     private var nameColor: Color {
-        Color(uiColor: ChatText.uiColor(hex: said.first?.style.colorHex))
+        Color(uiColor: ChatText.uiColor(hex: style.colorHex))
     }
 
     /// Their Membership Card, from their public profile page. Nil until it
@@ -32,11 +46,20 @@ struct UserCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(nick).font(.title3.weight(.bold)).foregroundStyle(nameColor)
+                    HStack(spacing: 5) {
+                        ForEach(style.badges, id: \.self) { url in
+                            if let img = emotes.badge(url) {
+                                Image(uiImage: img).resizable().scaledToFit().frame(height: 18)
+                            }
+                        }
+                        Text(info?.nick ?? nick).font(.title3.weight(.bold)).foregroundStyle(nameColor)
+                            .textSelection(.enabled)
+                    }
                     if !flairs.isEmpty {
                         Text(flairs.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
+                    details
                 }
                 watchingRow
                 actions
@@ -54,20 +77,47 @@ struct UserCard: View {
         }
         .scrollIndicators(.hidden)
         .task(id: nick) {
-            let loaded = await ProfileCard.load(name: nick)
+            async let site = UserInfo.look(up: nick)
+            async let page = ProfileCard.load(name: nick)
+            let found = await site
+            withAnimation(.easeOut(duration: 0.2)) { lookup = found }
+            let loaded = await page
             withAnimation(.easeOut(duration: 0.2)) { card = loaded }
         }
         .webSheet($webPage)
     }
 
+    /// Joined, age, gender and bio, as the site's menu lists them. The ID card
+    /// below has its own bio, so it isn't said twice.
+    @ViewBuilder
+    private var details: some View {
+        switch lookup {
+        case .notFound:
+            Text("No such user on the site.").font(.caption).foregroundStyle(.secondary)
+        case .found(let i):
+            let facts = [i.joined.map { "Joined \($0.formatted(.dateTime.day().month(.wide).year()))" },
+                         i.age.map { "Age \($0)" }, i.gender].compactMap { $0 }
+            if !facts.isEmpty {
+                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            }
+            if let bio = i.bio, card?.bio == nil {
+                Text(bio).font(.callout).padding(.top, 4).textSelection(.enabled)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
     /// What they have open on the Big Screen. A tap goes there too.
     @ViewBuilder
     private var watchingRow: some View {
-        if let ref = vm.watching(nick) {
+        if let ref = info?.watching ?? vm.watching(nick) {
             let here = ref == vm.selected
             Button {
                 vm.isWatching = true
                 vm.select(ref)
+                // Opened from Mentions, over the whispers: those go too.
+                vm.whispersShown = false
                 dismiss()
             } label: {
                 HStack(spacing: 8) {
@@ -98,6 +148,12 @@ struct UserCard: View {
             action("Highlight", vm.isHighlighted(nick) ? "star.fill" : "star",
                    on: vm.isHighlighted(nick)) { vm.toggleHighlight(nick) }
             if !vm.isMe(nick) {
+                action("Mention", "at", on: false) {
+                    vm.composerPrefill = "\(info?.nick ?? nick) "
+                    vm.whispersShown = false
+                    dismiss()
+                }
+                .disabled(vm.accountName == nil)
                 action("Whisper", "envelope", on: false) {
                     dismiss()
                     // After this card is gone: one sheet at a time.
@@ -107,9 +163,10 @@ struct UserCard: View {
                     }
                 }
                 .disabled(vm.accountName == nil)
-                action("Ignore", "eye.slash", on: false) {
-                    vm.setIgnored(nick, true)
-                    dismiss()
+                let ignored = vm.isIgnored(nick)
+                action(ignored ? "Unignore" : "Ignore", "eye.slash", on: ignored) {
+                    vm.setIgnored(nick, !ignored)
+                    if !ignored { dismiss() }
                 }
             }
             action("Logs", "doc.text", on: false) {

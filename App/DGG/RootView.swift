@@ -133,7 +133,7 @@ struct RootView: View {
             .glorpLook(vm.glorp.theme)
         }
         .sheet(item: $card) { user in
-            UserCard(nick: user.nick, vm: vm)
+            UserCard(nick: user.nick, vm: vm, emotes: emotes)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .glorpLook(vm.glorp.theme)
@@ -1001,6 +1001,7 @@ struct SettingsView: View {
                     Toggle("Latency counter", isOn: $vm.latencyShown)
                     Toggle("Keep playing in the background", isOn: $vm.backgroundAudio)
                     Toggle("Media controls skip YouTube", isOn: $vm.mediaControlsSkipYouTube)
+                    Toggle("Crop black bars", isOn: $vm.cropsBars)
                     Toggle("Picture in Picture on leaving", isOn: $vm.pipOnLeave)
                     Toggle("Minimize latency", isOn: $vm.minimizesLatency)
                     Toggle("Follow hosts", isOn: $vm.followsHosts)

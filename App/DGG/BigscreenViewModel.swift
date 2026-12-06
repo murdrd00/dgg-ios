@@ -476,6 +476,10 @@ final class BigscreenViewModel {
             updateNowPlaying()
         }
     }
+    /// Zoom past black bars burned into a stream, as the TV app does. See `BarDetector`.
+    var cropsBars: Bool = Saved.value("cropsBars", true) {
+        didSet { Saved.store(cropsBars, "cropsBars") }
+    }
     var pipOnLeave: Bool = Saved.value("pipOnLeave", true) {
         didSet { Saved.store(pipOnLeave, "pipOnLeave") }
     }
@@ -994,6 +998,11 @@ final class BigscreenViewModel {
     private let client = ChatClient()
     /// Only used when the site's feed can't be reached.
     private let tracker = EmbedTracker()
+
+    /// Someone's colour and flair icons from their features, as chat draws them.
+    func style(features: [String]) -> FlairStyle {
+        FlairStyle.resolve(features: features, catalog: flairs, hidden: glorp.hiddenFlairs)
+    }
 
     /// What someone in chat is watching, for their user card.
     func watching(_ nick: String) -> EmbedRef? { tracker.watching(nick) }
