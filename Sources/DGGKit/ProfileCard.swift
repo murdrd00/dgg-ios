@@ -39,7 +39,8 @@ public struct ProfileCard: Sendable, Equatable {
     }
 
     static func parse(_ html: String, page: URL) -> ProfileCard? {
-        guard let start = html.range(of: "class=\"id-card\"") else { return nil }
+        // A private card is still there, as `id-card id-card--private`.
+        guard let start = html.range(of: "class=\"id-card[\" ]", options: .regularExpression) else { return nil }
         let card = String(html[start.lowerBound...])
 
         func text(_ cls: String) -> String? {
